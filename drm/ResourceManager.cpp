@@ -28,6 +28,7 @@
 #include "drm/DrmDevice.h"
 #include "drm/DrmDisplayPipeline.h"
 #include "drm/UEventListener.h"
+#include "utils/drm_cards.h"
 #include "utils/log.h"
 #include "utils/properties.h"
 
@@ -65,15 +66,9 @@ void ResourceManager::Init() {
     }
   } else {
     path_pattern.resize(path_pattern.size() - 1);
-    for (int idx = 0;; ++idx) {
-      std::ostringstream path;
-      path << path_pattern << idx;
-
-      struct stat buf {};
-      if (stat(path.str().c_str(), &buf) != 0)
-        break;
-
-      auto dev = DrmDevice::CreateInstance(path.str(), this, idx);
+    // Every card<N> that exists, gaps included (UEFI: simpledrm was card0, the GPU is card1).
+    for (const auto &card : ListDrmCards(path_pattern)) {
+      auto dev = DrmDevice::CreateInstance(card.path, this, card.index);
       if (dev) {
         drms_.emplace_back(std::move(dev));
       }
