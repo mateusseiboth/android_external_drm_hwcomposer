@@ -75,6 +75,9 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
 
     /* To avoid setting the inactive state twice, which will fail the commit */
     bool crtc_active_state{};
+
+    /* The CRTC's color matrix, to set it only when it changes */
+    std::shared_ptr<drm_color_ctm> ctm;
   };
 
   // State for a pending atomic request. Includes the pending kms objects and

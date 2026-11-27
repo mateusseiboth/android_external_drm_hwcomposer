@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 
 #include "compositor/LayerData.h"
 #include "compositor/LayerToPlaneJoiningPlan.h"
@@ -320,6 +321,16 @@ bool DrmAtomicStateManager::SetCtmIfNeeded(const AtomicCommitArgs &args,
     return crtc->GetCtmProperty().AtomicSet(*request.property_set, 0);
   }
   auto drm_color_matrix = ColorUtil::ToColorTransform3x3(args.color_matrix);
+  /* The same matrix again: a new blob would still be a color change to the
+   * kernel. amdgpu then waits for every CRTC's pending flip before the commit
+   * (do_aquire_global_lock), so with two screens each commit took a whole
+   * refresh and both ran at half rate. */
+  const auto &committed = request.new_frame_state.ctm;
+  if (drm_color_matrix && committed &&
+      memcmp(drm_color_matrix.get(), committed.get(), sizeof(drm_color_ctm)) ==
+          0) {
+    return true;
+  }
   auto ctm_blob = drm->RegisterUserPropertyBlob(drm_color_matrix.get(),
                                                 sizeof(drm_color_ctm));
   if (!ctm_blob) {
@@ -332,6 +343,7 @@ bool DrmAtomicStateManager::SetCtmIfNeeded(const AtomicCommitArgs &args,
   }
 
   request.used_kms_objects.blobs.emplace_back(std::move(ctm_blob));
+  request.new_frame_state.ctm = std::move(drm_color_matrix);
   return true;
 }
 
