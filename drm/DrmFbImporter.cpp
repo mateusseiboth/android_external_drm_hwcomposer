@@ -25,10 +25,12 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include <cerrno>
 #include <cinttypes>
 #include <system_error>
 
 #include "bufferinfo/BufferInfo.h"
+#include "bufferinfo/BufferInfoGetter.h"
 #include "drm/DrmDevice.h"
 #include "utils/log.h"
 
@@ -73,16 +75,26 @@ auto DrmFbIdHandle::CreateInstance(BufferInfo *bo, GemHandle first_gem_handle,
   }
 
   /* Create framebuffer object */
-  if (!has_modifiers) {
-    err = drmModeAddFB2(*drm.GetFd(), bo->width, bo->height, bo->format,
-                        local->gem_handles_.data(), &bo->pitches[0],
-                        &bo->offsets[0], &local->fb_id_, 0);
-  } else {
-    err = drmModeAddFB2WithModifiers(*drm.GetFd(), bo->width, bo->height,
-                                     bo->format, local->gem_handles_.data(),
-                                     &bo->pitches[0], &bo->offsets[0],
-                                     &bo->modifiers[0], &local->fb_id_,
-                                     DRM_MODE_FB_MODIFIERS);
+  auto add_fb = [&](uint32_t format) {
+    if (!has_modifiers) {
+      return drmModeAddFB2(*drm.GetFd(), bo->width, bo->height, format,
+                           local->gem_handles_.data(), &bo->pitches[0],
+                           &bo->offsets[0], &local->fb_id_, 0);
+    }
+    return drmModeAddFB2WithModifiers(*drm.GetFd(), bo->width, bo->height,
+                                      format, local->gem_handles_.data(),
+                                      &bo->pitches[0], &bo->offsets[0],
+                                      &bo->modifiers[0], &local->fb_id_,
+                                      DRM_MODE_FB_MODIFIERS);
+  };
+  err = add_fb(bo->format);
+  /* The kernel refuses a format no plane scans out (EINVAL): Intel before
+   * Skylake has no alpha format but the cursor's. DrmPlane::IsValidForLayer
+   * puts such a buffer only on the primary plane, the bottom one, where its
+   * opaque variant looks the same. */
+  const auto opaque = BufferInfoGetter::GetOpaqueDrmFormat(bo->format);
+  if (err == -EINVAL && opaque != bo->format) {
+    err = add_fb(opaque);
   }
   if (err != 0) {
     ALOGE("could not create drm fb %d", err);

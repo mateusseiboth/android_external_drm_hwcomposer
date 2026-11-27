@@ -112,6 +112,23 @@ bool BufferInfoGetter::IsDrmFormatRgb(uint32_t drm_format) {
   }
 }
 
+uint32_t BufferInfoGetter::GetOpaqueDrmFormat(uint32_t drm_format) {
+  switch (drm_format) {
+    case DRM_FORMAT_ARGB8888:
+      return DRM_FORMAT_XRGB8888;
+    case DRM_FORMAT_ABGR8888:
+      return DRM_FORMAT_XBGR8888;
+    case DRM_FORMAT_ARGB2101010:
+      return DRM_FORMAT_XRGB2101010;
+    case DRM_FORMAT_ABGR2101010:
+      return DRM_FORMAT_XBGR2101010;
+    case DRM_FORMAT_ABGR16161616F:
+      return DRM_FORMAT_XBGR16161616F;
+    default:
+      return drm_format;
+  }
+}
+
 __attribute__((weak)) std::unique_ptr<LegacyBufferInfoGetter>
 LegacyBufferInfoGetter::CreateInstance() {
   ALOGE("No legacy buffer info getters available");

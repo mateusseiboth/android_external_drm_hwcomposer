@@ -335,7 +335,14 @@ bool DrmPlane::IsValidForLayer(const LayerData *layer) {
   }
 
   auto format = layer->bi->format;
-  if (!IsFormatSupported(format)) {
+  /* Intel before Skylake (i915 display 4 to 8) has no alpha format on any
+   * plane but the cursor's. The primary plane is the bottom one, where alpha
+   * changes nothing: it shows the buffer as its opaque variant
+   * (DrmFbIdHandle::CreateInstance registers it so). */
+  const bool opaque_on_primary =
+      type_ == DRM_PLANE_TYPE_PRIMARY &&
+      IsFormatSupported(BufferInfoGetter::GetOpaqueDrmFormat(format));
+  if (!IsFormatSupported(format) && !opaque_on_primary) {
     ALOGV("Plane %d does not supports %c%c%c%c format", GetId(), format,
           format >> 8, format >> 16, format >> 24);
     return false;

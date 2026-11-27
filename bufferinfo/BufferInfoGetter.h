@@ -52,6 +52,8 @@ class BufferInfoGetter {
   static BufferInfoGetter *GetInstance();
 
   static bool IsDrmFormatRgb(uint32_t drm_format);
+  /* The same layout without alpha (ABGR8888 -> XBGR8888), or the format itself. */
+  static uint32_t GetOpaqueDrmFormat(uint32_t drm_format);
 };
 
 class LegacyBufferInfoGetter : public BufferInfoGetter {
