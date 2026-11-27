@@ -123,7 +123,14 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
     return std::nullopt;
   }
 
-  uint32_t flags = args.seamless ? 0U : DRM_MODE_ATOMIC_ALLOW_MODESET;
+  /* A modeset only for a new mode or the screen going on or off. amdgpu
+   * before DCN 3.2 rebuilds every plane of a commit that allows one, waiting
+   * for every CRTC's pending flip first: with two screens each page flip took
+   * a whole refresh. A commit that still turns out to need one is retried with
+   * it below. */
+  const bool modeset = (args.display_mode.has_value() && !args.seamless) ||
+                       args.power_mode.has_value();
+  uint32_t flags = modeset ? DRM_MODE_ATOMIC_ALLOW_MODESET : 0U;
   const int error_buf_max_size = 64;
   char err_buf[error_buf_max_size];
   auto *drm = pipe_->device;
@@ -133,6 +140,13 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
     auto err = drmModeAtomicCommit(*drm->GetFd(),
                                    atomic_request->property_set.get(),
                                    flags | DRM_MODE_ATOMIC_TEST_ONLY, drm);
+    if (err != 0 && !modeset) {
+      err = drmModeAtomicCommit(*drm->GetFd(),
+                                atomic_request->property_set.get(),
+                                DRM_MODE_ATOMIC_ALLOW_MODESET |
+                                    DRM_MODE_ATOMIC_TEST_ONLY,
+                                drm);
+    }
 
     ALOGV_IF(err != 0, "Test-only seamless=%d ret=%d errno=%d strerror=%s\n",
              args.seamless, err, errno,
@@ -150,6 +164,12 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
     ATRACE_NAME((nonblock ? "Commit_nonblock" : "Commit_block"));
     err = drmModeAtomicCommit(*drm->GetFd(), atomic_request->property_set.get(),
                               flags, drm);
+  }
+
+  if (err != 0 && !modeset && !args.seamless) {
+    ATRACE_NAME("ModesetFallbackCommit");
+    err = drmModeAtomicCommit(*drm->GetFd(), atomic_request->property_set.get(),
+                              flags | DRM_MODE_ATOMIC_ALLOW_MODESET, drm);
   }
 
   if (err != 0 && args.seamless) {
