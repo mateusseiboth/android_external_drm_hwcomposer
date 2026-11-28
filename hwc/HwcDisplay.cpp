@@ -762,10 +762,9 @@ bool HwcDisplay::Init() {
     return false;
   }
 
-  /* A virtual connector (virtio-gpu in a VM) passes the seamless test commit
-   * but fails the real one, and the full modeset that follows freezes its
-   * output. Its modes are made up by the host anyway: keep each in a group of
-   * its own, so a video's frame rate never switches them. */
+  /* The modes of a virtual connector (virtio-gpu in a VM) are made up by the
+   * host, and a full modeset freezes its output: keep each in a group of its
+   * own, so a video's frame rate never switches them. */
   const auto *connector = GetPipe().connector->Get();
   if (!IsInHeadlessMode() && connector->IsInternal() &&
       !connector->IsVirtual()) {
