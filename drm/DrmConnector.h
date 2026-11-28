@@ -69,6 +69,7 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
   bool SupportsEncoder(DrmEncoder &enc) const;
 
   bool IsInternal() const;
+  bool IsVirtual() const;
   bool IsExternal() const;
   bool IsWriteback() const;
   bool IsValid() const;

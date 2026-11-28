@@ -224,6 +224,10 @@ bool DrmConnector::IsInternal() const {
          type == DRM_MODE_CONNECTOR_DPI || type == DRM_MODE_CONNECTOR_SPI;
 }
 
+bool DrmConnector::IsVirtual() const {
+  return connector_->connector_type == DRM_MODE_CONNECTOR_VIRTUAL;
+}
+
 bool DrmConnector::IsExternal() const {
   auto type = connector_->connector_type;
   return type == DRM_MODE_CONNECTOR_HDMIA ||
