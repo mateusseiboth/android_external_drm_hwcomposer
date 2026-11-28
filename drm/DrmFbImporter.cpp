@@ -25,6 +25,7 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cinttypes>
 #include <system_error>
@@ -36,31 +37,70 @@
 
 namespace android::drm_hwcomposer {
 
+auto GemHandleTable::Import(int prime_fd) -> std::optional<Imported> {
+  const std::lock_guard lock(mutex_);
+  GemHandle handle = 0;
+  const int err = drmPrimeFDToHandle(*drm_fd_, prime_fd, &handle);
+  if (err != 0) {
+    ALOGE("Failed to import prime fd %d ret=%d errno=%d", prime_fd, err, errno);
+    return std::nullopt;
+  }
+  const uint32_t other_users = users_[handle]++;
+  return Imported{.handle = handle, .other_users = other_users};
+}
+
+void GemHandleTable::Release(GemHandle handle) {
+  const std::lock_guard lock(mutex_);
+  auto user = users_.find(handle);
+  if (user == users_.end()) {
+    ALOGE("Release of GEM handle %u that was never imported", handle);
+    return;
+  }
+  if (--user->second > 0) {
+    return;
+  }
+  users_.erase(user);
+
+  /* WARNING: TODO(nobody):
+   * From Linux side libweston relies on libgbm to get KMS handle and never
+   * closes it (handle is closed by libgbm on buffer destruction)
+   * Probably we should offer similar approach to users (at least on user
+   * request via system properties)
+   */
+  struct drm_gem_close gem_close{};
+  gem_close.handle = handle;
+  if (drmIoctl(*drm_fd_, DRM_IOCTL_GEM_CLOSE, &gem_close) != 0) {
+    ALOGE("Failed to close gem handle %u, errno: %d", handle, errno);
+  }
+}
+
 auto DrmFbIdHandle::CreateInstance(BufferInfo *bo, GemHandle first_gem_handle,
+                                   std::shared_ptr<GemHandleTable> gem_table,
                                    DrmDevice &drm)
     -> std::shared_ptr<DrmFbIdHandle> {
   // NOLINTNEXTLINE(misc-const-correctness)
   ATRACE_NAME("Import dmabufs and register FB");
 
   // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): priv. constructor usage
-  std::shared_ptr<DrmFbIdHandle> local(new DrmFbIdHandle(drm));
+  std::shared_ptr<DrmFbIdHandle> local(new DrmFbIdHandle(std::move(gem_table)));
 
   local->gem_handles_[0] = first_gem_handle;
+  local->imported_handles_.push_back(first_gem_handle);
   int32_t err = 0;
 
   /* Framebuffer object creation require gem handle for every used plane */
   for (size_t i = 1; i < local->gem_handles_.size(); i++) {
-    if (bo->prime_fds[i] > 0) {
-      if (bo->prime_fds[i] != bo->prime_fds[0]) {
-        err = drmPrimeFDToHandle(*drm.GetFd(), bo->prime_fds[i],
-                                 &local->gem_handles_.at(i));
-        if (err != 0) {
-          ALOGE("failed to import prime fd %d errno=%d", bo->prime_fds[i],
-                errno);
-        }
-      } else {
-        local->gem_handles_.at(i) = local->gem_handles_[0];
-      }
+    if (bo->prime_fds[i] <= 0) {
+      continue;
+    }
+    if (bo->prime_fds[i] == bo->prime_fds[0]) {
+      local->gem_handles_.at(i) = local->gem_handles_[0];
+      continue;
+    }
+    auto imported = local->gem_table_->Import(bo->prime_fds[i]);
+    if (imported) {
+      local->gem_handles_.at(i) = imported->handle;
+      local->imported_handles_.push_back(imported->handle);
     }
   }
 
@@ -97,7 +137,20 @@ auto DrmFbIdHandle::CreateInstance(BufferInfo *bo, GemHandle first_gem_handle,
     err = add_fb(opaque);
   }
   if (err != 0) {
-    ALOGE("could not create drm fb %d", err);
+    /* Expected for a buffer no plane can scan out, such as a YUV video frame
+     * on virtio-gpu, which answers ENOENT for any format but XRGB/ARGB (and
+     * XBGR/ABGR with virgl): its layer simply stays in client composition.
+     * Elsewhere ENOENT means the GEM handle did not exist. Capped, since a
+     * video repeats it for every buffer. */
+    static std::atomic<uint32_t> failures;
+    const uint32_t count = ++failures;
+    if (IsLogDue(count)) {
+      ALOGE("could not create drm fb %d: %ux%u %c%c%c%c modifier 0x%" PRIx64
+            " handle %u (%u failures)",
+            err, bo->width, bo->height, bo->format, bo->format >> 8,
+            bo->format >> 16, bo->format >> 24, bo->modifiers[0],
+            first_gem_handle, count);
+    }
     local.reset();
   }
 
@@ -108,36 +161,20 @@ DrmFbIdHandle::~DrmFbIdHandle() {
   // NOLINTNEXTLINE(misc-const-correctness)
   ATRACE_NAME("Close FB and dmabufs");
 
-  /* Destroy framebuffer object */
-  if (drmModeRmFB(*drm_fd_, fb_id_) != 0) {
-    ALOGE("Failed to rm fb");
+  /* Destroy framebuffer object. A failed import never registered one. */
+  if (fb_id_ != 0 && drmModeRmFB(*gem_table_->GetFd(), fb_id_) != 0) {
+    ALOGE("Failed to rm fb %u", fb_id_);
   }
 
-  /* Close GEM handles.
-   *
-   * WARNING: TODO(nobody):
-   * From Linux side libweston relies on libgbm to get KMS handle and never
-   * closes it (handle is closed by libgbm on buffer destruction)
-   * Probably we should offer similar approach to users (at least on user
-   * request via system properties)
-   */
-  struct drm_gem_close gem_close {};
-  for (size_t i = 0; i < gem_handles_.size(); i++) {
-    /* Don't close invalid handle. Close handle only once in cases
-     * where several YUV planes located in the single buffer. */
-    if (gem_handles_[i] == 0 ||
-        (i != 0 && gem_handles_[i] == gem_handles_[0])) {
-      continue;
-    }
-    gem_close.handle = gem_handles_[i];
-    auto err = drmIoctl(*drm_fd_, DRM_IOCTL_GEM_CLOSE, &gem_close);
-    if (err != 0) {
-      ALOGE("Failed to close gem handle %d, errno: %d", gem_handles_[i], errno);
-    }
+  /* A plane that lives in the same buffer object as another was imported
+   * once per plane; the table closes the handle on the last release. */
+  for (const GemHandle handle : imported_handles_) {
+    gem_table_->Release(handle);
   }
 }
 
-DrmFbIdHandle::DrmFbIdHandle(DrmDevice &drm) : drm_fd_(drm.GetFd()) {
+DrmFbIdHandle::DrmFbIdHandle(std::shared_ptr<GemHandleTable> gem_table)
+    : gem_table_(std::move(gem_table)) {
 }
 
 auto DrmFbCachedImporter::GetOrCreateFbId(BufferInfo *bo)
@@ -147,29 +184,41 @@ auto DrmFbCachedImporter::GetOrCreateFbId(BufferInfo *bo)
    * DrmFbImporter can outlive DrmDevice which will cause issues when resources
    * are released. Addressing this would require a restructure on how
    * ResourceManager stores DrmDevices and DrmFbImporter to make sure they
-   * depend on each other. For now, just acquire the DRM fd from the DrmDevice
-   * to make sure it is not closed.
+   * depend on each other. For now, the GEM handle table holds the DRM fd from
+   * the DrmDevice to make sure it is not closed.
    */
-  if (drm_fd_ == nullptr) {
-    drm_fd_ = drm_->GetFd();
+  if (!gem_table_) {
+    gem_table_ = std::make_shared<GemHandleTable>(drm_->GetFd());
   }
 
   /* Lookup DrmFbIdHandle in cache first. First handle serves as a cache key. */
-  GemHandle first_handle = 0;
-  auto err = drmPrimeFDToHandle(*drm_fd_, bo->prime_fds[0], &first_handle);
-
-  if (err != 0) {
-    ALOGE("Failed to import prime fd %d ret=%d", bo->prime_fds[0], err);
+  auto first = gem_table_->Import(bo->prime_fds[0]);
+  if (!first) {
     return {};
   }
 
-  auto drm_fb_id_cached = drm_fb_id_handle_cache_.find(first_handle);
+  auto drm_fb_id_cached = drm_fb_id_handle_cache_.find(first->handle);
 
   if (drm_fb_id_cached != drm_fb_id_handle_cache_.end()) {
     if (auto drm_fb_id_handle_shared = drm_fb_id_cached->second.lock()) {
+      /* The cached framebuffer holds the handle already. */
+      gem_table_->Release(first->handle);
       return drm_fb_id_handle_shared;
     }
     drm_fb_id_handle_cache_.erase(drm_fb_id_cached);
+  }
+
+  /* A framebuffer that is no longer cached still holds the handle: one being
+   * destroyed on the commit thread, or another buffer with a plane in this
+   * buffer object. Closing the handle with it used to leave the new
+   * framebuffer on a dead handle. */
+  if (first->other_users > 0) {
+    static std::atomic<uint32_t> shared_imports;
+    const uint32_t count = ++shared_imports;
+    ALOGW_IF(IsLogDue(count),
+             "GEM handle %u is shared with %u uncached fb(s), kept open for "
+             "the new fb (%u times)",
+             first->handle, first->other_users, count);
   }
 
   /* Cleanup cached empty weak pointers */
@@ -179,9 +228,10 @@ auto DrmFbCachedImporter::GetOrCreateFbId(BufferInfo *bo)
   }
 
   /* No DrmFbIdHandle found in cache, create framebuffer object */
-  auto fb_id_handle = DrmFbIdHandle::CreateInstance(bo, first_handle, *drm_);
+  auto fb_id_handle = DrmFbIdHandle::CreateInstance(bo, first->handle,
+                                                    gem_table_, *drm_);
   if (fb_id_handle) {
-    drm_fb_id_handle_cache_[first_handle] = fb_id_handle;
+    drm_fb_id_handle_cache_[first->handle] = fb_id_handle;
   }
 
   return fb_id_handle;

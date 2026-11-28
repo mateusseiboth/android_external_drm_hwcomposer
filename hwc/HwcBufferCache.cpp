@@ -37,23 +37,41 @@ void HwcBufferCache::SetSlot(int32_t slot_id,
       .bi = bi.value(),
       .fb = {},
   };
-  bool success = ImportFb(slots_[slot_id]);
-  ALOGE_IF(!success, "Unable to create framebuffer object for layer %p slot %d",
-           this, slot_id);
+  /* No log on failure: the importer returns nullptr in headless mode, and
+   * DrmFbCachedImporter logs the DRM error itself. */
+  ImportFb(slots_[slot_id]);
 }
 
-std::optional<BufferInfo> HwcBufferCache::GetBufferInfo(int32_t slot_id) const {
-  auto slot_entry = GetSlot(slot_id);
-  if (slot_entry == std::nullopt) {
+std::optional<BufferInfo> HwcBufferCache::GetBufferInfo(int32_t slot_id) {
+  auto* slot_entry = GetSlot(slot_id);
+  if (slot_entry == nullptr) {
     return std::nullopt;
   }
   return slot_entry->bi;
 }
 
-std::shared_ptr<DrmFbIdHandle> HwcBufferCache::GetFb(int32_t slot_id) const {
-  auto slot_entry = GetSlot(slot_id);
-  if (slot_entry == std::nullopt) {
+/* A buffer no plane can scan out (YUV on virtio-gpu) fails every time:
+ * retry on the 2nd, 4th, 8th... use, then every 64th, instead of every frame.
+ * The use right after SetSlot, which just tried, is the 1st. */
+static bool IsImportRetryDue(uint32_t uses) {
+  constexpr uint32_t kMaxBackoff = 64;
+  if (uses > kMaxBackoff) {
+    return uses % kMaxBackoff == 0;
+  }
+  return uses > 1 && (uses & (uses - 1)) == 0;
+}
+
+std::shared_ptr<DrmFbIdHandle> HwcBufferCache::GetFb(int32_t slot_id) {
+  auto* slot_entry = GetSlot(slot_id);
+  if (slot_entry == nullptr) {
     return nullptr;
+  }
+  if (slot_entry->fb == nullptr &&
+      IsImportRetryDue(++slot_entry->uses_without_fb)) {
+    ImportFb(*slot_entry);
+    ALOGI_IF(slot_entry->fb != nullptr,
+             "Framebuffer of layer %p slot %d imported on retry %u", this,
+             slot_id, slot_entry->uses_without_fb);
   }
   return slot_entry->fb;
 }
@@ -66,16 +84,15 @@ bool HwcBufferCache::ImportFb(BufferSlot& slot) const {
   if (slot.fb == nullptr) {
     slot.fb = importer_(slot.bi);
   }
-  return true;
+  return slot.fb != nullptr;
 }
 
-std::optional<HwcBufferCache::BufferSlot> HwcBufferCache::GetSlot(
-    int32_t slot_id) const {
+HwcBufferCache::BufferSlot* HwcBufferCache::GetSlot(int32_t slot_id) {
   auto it = slots_.find(slot_id);
   if (it == slots_.end()) {
-    return std::nullopt;
+    return nullptr;
   }
-  return it->second;
+  return &it->second;
 }
 
 }  // namespace android::drm_hwcomposer

@@ -18,6 +18,8 @@
 
 #include "HwcDisplay.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cstdint>
 #include <sstream>
@@ -1080,6 +1082,11 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
     // Client target buffer may be updated since the composition was validated,
     // so get the latest LayerData.
     if (client_z_order.has_value()) {
+      /* A client target without a framebuffer (failed import) skips the
+       * frame instead of committing a plane without one. */
+      if (!client_layer_.IsLayerUsableAsDevice()) {
+        return std::nullopt;
+      }
       composition.composition_plan->plan[client_z_order.value()]
           .layer = client_layer_.GetLayerData();
     }
@@ -1210,12 +1217,26 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
   }
 
   auto a_args = CreateFrameUpdateCommit(validated_composition_.value());
+  const auto &types = validated_composition_->composition_types;
+  const bool has_client = std::any_of(types.begin(), types.end(),
+                                      [](const auto &type) {
+                                        return type.second ==
+                                               CompositionType::kClient;
+                                      });
   // |validated_composition_| can safely be reset now. |a_args| holds its own
   // pointer to the plan which will remain in scope until the commit is finished
   // (successfully or not).
   validated_composition_.reset();
 
   if (!a_args) {
+    /* Only this frame is lost: the client target slot retries its import
+     * (HwcBufferCache::GetFb), and a new buffer is imported afresh. */
+    if (has_client && !client_layer_.IsLayerUsableAsDevice()) {
+      static std::atomic<uint32_t> skipped;
+      const uint32_t count = ++skipped;
+      ALOGW_IF(IsLogDue(count),
+               "Frame skipped: client target has no fb (%u times)", count);
+    }
     ALOGE("Failed to create AtomicCommitArgs for frame composition.");
     return false;
   }

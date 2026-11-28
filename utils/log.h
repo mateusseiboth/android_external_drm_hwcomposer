@@ -37,3 +37,18 @@
 #define ALOGV(args...) printf("VERBOSE: " args)
 
 #endif
+
+#include <cstdint>
+
+namespace android::drm_hwcomposer {
+
+/* For a log that a bad buffer or driver would repeat on every frame: true for
+ * the first calls and then for one in 512. |count| is the 1-based call number,
+ * so the log can print how many times it happened. */
+constexpr auto IsLogDue(uint32_t count) -> bool {
+  constexpr uint32_t kFirst = 8;
+  constexpr uint32_t kEvery = 512;
+  return count <= kFirst || count % kEvery == 0;
+}
+
+}  // namespace android::drm_hwcomposer
