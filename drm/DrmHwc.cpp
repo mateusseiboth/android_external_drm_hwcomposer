@@ -315,9 +315,14 @@ uint32_t DrmHwc::GetMaxVirtualDisplayCount() {
   return writeback_count;
 }
 
+/*
+ * The composer client goes away (SurfaceFlinger died or restarts) and this DrmHwc with it: the
+ * displays only need to be turned off. SetPipeline(nullptr) also brought the primary display back
+ * up in headless mode and scheduled hotplug events for the dying client, and crashed there.
+ */
 void DrmHwc::DeinitDisplays() {
   for (auto &pair : Displays()) {
-    pair.second->SetPipeline(nullptr);
+    pair.second->Teardown();
   }
 }
 

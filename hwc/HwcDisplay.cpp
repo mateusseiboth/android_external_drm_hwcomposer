@@ -668,6 +668,11 @@ void HwcDisplay::SetPipeline(std::shared_ptr<DrmDisplayPipeline> pipeline) {
   }
 }
 
+void HwcDisplay::Teardown() {
+  Deinit();
+  pipeline_.reset();
+}
+
 void HwcDisplay::Deinit() {
   if (pipeline_ != nullptr) {
     AtomicCommitArgs a_args{};

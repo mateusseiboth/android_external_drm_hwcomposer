@@ -98,6 +98,9 @@ class HwcDisplay : public ICompositorDisplay {
 
   /* SetPipeline should be carefully used only by DrmHwcTwo hotplug handlers */
   void SetPipeline(std::shared_ptr<DrmDisplayPipeline> pipeline);
+  /* Turns the display off and lets go of its pipeline, for a frontend that goes away: unlike
+   * SetPipeline(nullptr) it neither brings the primary display back headless nor sends hotplugs. */
+  void Teardown();
 
   bool TestComposition(
       CompositionPlanner::ValidatedComposition &composition) const override;
