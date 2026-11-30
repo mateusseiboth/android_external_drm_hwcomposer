@@ -21,9 +21,11 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include <chrono>
 #include <cinttypes>
 #include <cstdint>
 #include <string>
+#include <thread>
 
 #include "bufferinfo/BufferInfo.h"
 #include "drm/DrmConnector.h"
@@ -113,7 +115,15 @@ auto DrmDevice::Init(const char *path) -> int {
                                                      cursor_height);
   }
 
+  // The screen shown while the system is prepared is master for a moment at a
+  // time; whoever opened the card in that moment has to ask again.
+  constexpr int kMasterTries = 40;
+  constexpr auto kMasterWait = std::chrono::milliseconds(25);
   drmSetMaster(*GetFd());
+  for (int i = 0; i < kMasterTries && drmIsMaster(*GetFd()) == 0; i++) {
+    std::this_thread::sleep_for(kMasterWait);
+    drmSetMaster(*GetFd());
+  }
   if (drmIsMaster(*GetFd()) == 0) {
     ALOGE("DRM/KMS master access required");
     return -EACCES;
