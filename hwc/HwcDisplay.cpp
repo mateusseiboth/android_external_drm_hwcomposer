@@ -770,9 +770,13 @@ bool HwcDisplay::Init() {
   /* The modes of a virtual connector (virtio-gpu in a VM) are made up by the
    * host, and a full modeset freezes its output: keep each in a group of its
    * own, so a video's frame rate never switches them. */
+  /* A headless display has no pipeline: the primary one becomes headless when its pipeline goes
+   * away (ResourceManager::DeInit as SurfaceFlinger dies), so ask for the connector only after. */
+  if (IsInHeadlessMode()) {
+    return true;
+  }
   const auto *connector = GetPipe().connector->Get();
-  if (!IsInHeadlessMode() && connector->IsInternal() &&
-      !connector->IsVirtual()) {
+  if (connector->IsInternal() && !connector->IsVirtual()) {
     SetConfigGroupsForActiveConfig();
   }
   return true;
