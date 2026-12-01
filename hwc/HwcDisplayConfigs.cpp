@@ -149,7 +149,25 @@ bool HwcDisplayConfigs::Init(DrmConnector &connector) {
     preferred_config_id = first_config_id;
   }
 
+  EstimateMissingSize();
   return true;
+}
+
+/* Virtual displays (VMware's vmwgfx, VirtualBox) report no physical size. Android then falls back to a
+ * density that makes every resolution look too small for a desktop, and Settings hides all but the
+ * current one. Assume an ordinary 96 DPI monitor at the preferred mode instead; real monitors always
+ * have their size in the EDID. */
+void HwcDisplayConfigs::EstimateMissingSize() {
+  constexpr float kMmPerInch = 25.4F;
+  constexpr float kDesktopDpi = 96.0F;
+  if ((mm_width > 0 && mm_height > 0) || hwc_configs.count(preferred_config_id) == 0) {
+    return;
+  }
+  const drmModeModeInfo &mode = hwc_configs[preferred_config_id].mode.GetRawMode();
+  mm_width = static_cast<uint32_t>(lroundf(float(mode.hdisplay) * kMmPerInch / kDesktopDpi));
+  mm_height = static_cast<uint32_t>(lroundf(float(mode.vdisplay) * kMmPerInch / kDesktopDpi));
+  ALOGI("No physical size from KMS: %ux%u mm assumed (96 DPI at %ux%u)", mm_width, mm_height,
+        mode.hdisplay, mode.vdisplay);
 }
 
 bool HwcDisplayConfigs::SanitizeGroups() {

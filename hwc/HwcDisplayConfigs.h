@@ -54,6 +54,7 @@ struct HwcDisplayConfigs {
 
   // Removes problematic configs from groups after they were set.
   bool SanitizeGroups();
+  void EstimateMissingSize();
 
   std::map<ConfigId, struct HwcDisplayConfig> hwc_configs;
 
