@@ -18,11 +18,15 @@
 
 #include <drm_fourcc.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include <array>
 #include <chrono>
 #include <cinttypes>
+#include <climits>
 #include <cstdint>
 #include <string>
 #include <thread>
@@ -44,6 +48,54 @@
 namespace android::drm_hwcomposer {
 
 DrmDevice::~DrmDevice() = default;
+
+/* The device of a DRM node in sysfs, such as
+ * /sys/devices/pci0000:00/0000:00:02.0. Empty when sysfs does not say. */
+static auto GetSysfsDevice(dev_t rdev) -> std::string {
+  const std::string link = "/sys/dev/char/" + std::to_string(major(rdev)) +
+                           ":" + std::to_string(minor(rdev)) + "/device";
+  std::array<char, PATH_MAX> path{};
+  if (realpath(link.c_str(), path.data()) == nullptr) {
+    return {};
+  }
+  return path.data();
+}
+
+/* The firmware showed its screen on this device: a laptop's integrated GPU. */
+static auto IsBootVga(const std::string &device) -> bool {
+  auto file = MakeUniqueFd(
+      open((device + "/boot_vga").c_str(), O_RDONLY | O_CLOEXEC));
+  char value = 0;
+  return file && read(*file, &value, 1) == 1 && value == '1';
+}
+
+/* The GPU that renders, as gralloc (minigbm's gbm_mesa) and Mesa's EGL pick
+ * it: the boot VGA device, else the one of the first render node. Empty
+ * without render nodes. */
+static auto FindRenderGpu() -> std::string {
+  constexpr int kFirstRenderMinor = 128;
+  constexpr int kRenderMinors = 64;
+  std::string first;
+  for (int minor = kFirstRenderMinor; minor < kFirstRenderMinor + kRenderMinors;
+       minor++) {
+    struct stat node{};
+    const std::string path = "/dev/dri/renderD" + std::to_string(minor);
+    if (stat(path.c_str(), &node) != 0) {
+      continue;
+    }
+    auto device = GetSysfsDevice(node.st_rdev);
+    if (device.empty()) {
+      continue;
+    }
+    if (IsBootVga(device)) {
+      return device;
+    }
+    if (first.empty()) {
+      first = std::move(device);
+    }
+  }
+  return first;
+}
 
 auto DrmDevice::CreateInstance(std::string const &path,
                                ResourceManager *res_man, uint32_t index)
@@ -106,6 +158,16 @@ auto DrmDevice::Init(const char *path) -> int {
     cap_value = 0;
   }
   HasAddFb2ModifiersSupport_ = cap_value != 0;
+
+  /* When sysfs cannot tell, the device counts as the renderer's, as before
+   * there was a second GPU to tell apart. */
+  struct stat card{};
+  const auto render_gpu = FindRenderGpu();
+  const auto device = fstat(*GetFd(), &card) == 0 ? GetSysfsDevice(card.st_rdev)
+                                                  : std::string();
+  is_render_gpu_ = render_gpu.empty() || device.empty() || device == render_gpu;
+  ALOGI_IF(!is_render_gpu_, "%s is not on the GPU that renders (%s)", path,
+           render_gpu.c_str());
 
   uint64_t cursor_width = 0;
   uint64_t cursor_height = 0;

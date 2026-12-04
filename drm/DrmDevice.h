@@ -84,6 +84,13 @@ class DrmDevice {
     return HasAddFb2ModifiersSupport_;
   }
 
+  /* Whether the GPU that renders (allocates every buffer) drives this device's
+   * displays. A display of another device, such as the HDMI port of a laptop's
+   * discrete GPU, cannot scan out the renderer's buffers. */
+  auto IsRenderGpu() const {
+    return is_render_gpu_;
+  }
+
   auto CreateBufferForModeset(uint32_t width, uint32_t height)
       -> std::optional<BufferInfo>;
 
@@ -125,6 +132,7 @@ class DrmDevice {
   std::optional<std::pair<uint64_t, uint64_t>> cap_cursor_size_;
 
   bool HasAddFb2ModifiersSupport_{};
+  bool is_render_gpu_ = true;
 
   std::unique_ptr<DrmFbImporter> drm_fb_importer_;
 

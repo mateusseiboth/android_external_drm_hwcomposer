@@ -23,6 +23,7 @@
 #include "compositor/ICompositorDisplay.h"
 #include "compositor/LayerData.h"
 #include "drm/drm_mode.h"
+#include "hwc/ClientTargetCopier.h"
 #include "hwc/HwcDisplayConfigs.h"
 #include "hwc/HwcLayer.h"
 #include "utils/BacklightController.h"
@@ -272,6 +273,13 @@ class HwcDisplay : public ICompositorDisplay {
     return client_layer_;
   }
 
+  /* Set when the display is on another GPU than the one that renders: only
+   * copies of its client target are scanned out, every layer is client
+   * composited. */
+  auto GetClientTargetCopier() -> ClientTargetCopier * {
+    return client_target_copier_.get();
+  }
+
   auto &GetWritebackLayer() {
     return writeback_layer_;
   }
@@ -308,6 +316,10 @@ class HwcDisplay : public ICompositorDisplay {
       const CompositionPlanner::CompositionTypeMap &composition_types) const;
 
   bool CommitStagedComposition(SharedFd &out_present_fence);
+
+  // Puts a fresh copy of the client target in |a_args| for a display on
+  // another GPU (client_target_copier_). False when no copy could be made.
+  bool CopyClientTarget(AtomicCommitArgs &a_args);
 
   // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
   // This should be called after a successful commit.
@@ -401,6 +413,8 @@ class HwcDisplay : public ICompositorDisplay {
   std::unique_ptr<DisplayConfigurationResultReporter> config_result_reporter_;
 
   std::unique_ptr<BacklightController> backlight_controller_;
+
+  std::unique_ptr<ClientTargetCopier> client_target_copier_;
 };
 
 }  // namespace android::drm_hwcomposer

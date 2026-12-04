@@ -460,14 +460,31 @@ static auto ImportFb(HwcDisplay* display,
   return display->GetPipe().importer->GetOrCreateFbId(&bi);
 }
 
+/* A display on another GPU than the one that renders cannot scan out the
+ * renderer's buffers: its other layers get no framebuffer and go to client
+ * composition, and its client target stands for the copy that is made of it
+ * when the frame is committed. */
+static auto ImportLayerFb(HwcDisplay* display, const HwcLayer& layer,
+                          ::android::drm_hwcomposer::BufferInfo& bi)
+    -> std::shared_ptr<::android::drm_hwcomposer::DrmFbIdHandle> {
+  auto* copier = display->GetClientTargetCopier();
+  if (copier == nullptr) {
+    return ImportFb(display, bi);
+  }
+  if (&layer != &display->GetClientLayer()) {
+    return nullptr;
+  }
+  return copier->GetFb(bi);
+}
+
 static auto GetBufferCache(HwcDisplay* parent, HwcLayer& layer)
     -> std::shared_ptr<GrallocBufferCache> {
   auto frontend_private_data = layer.GetFrontendPrivateData();
   if (!frontend_private_data) {
     frontend_private_data = std::make_shared<GrallocBufferCache>(
-        [parent](auto& bi)
+        [parent, &layer](auto& bi)
             -> std::shared_ptr<::android::drm_hwcomposer::DrmFbIdHandle> {
-          return ImportFb(parent, bi);
+          return ImportLayerFb(parent, layer, bi);
         });
     layer.SetFrontendPrivateData(frontend_private_data);
   }
