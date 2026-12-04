@@ -687,6 +687,7 @@ void HwcDisplay::Deinit() {
     flatcon_.reset();
     hdcpcon_.reset();
     backlight_controller_.reset();
+    client_target_copier_.reset();
   }
 
   if (vsync_worker_) {
@@ -721,6 +722,15 @@ bool HwcDisplay::Init() {
               [this]() { hwc_->SendRefreshEventToClient(handle_); }};
       hdcpcon_ = std::make_unique<HdcpController>(&GetPipe(), hdcpconcbks,
                                                   kHdcpRetryTimeout);
+    }
+
+    if (!is_virtual_ && !pipeline_->device->IsRenderGpu()) {
+      client_target_copier_ = std::make_unique<
+          ClientTargetCopier>(*pipeline_->device, *pipeline_->importer);
+      ALOGI(
+          "Display %d is on another GPU than the renderer: it shows copies "
+          "of its client target",
+          static_cast<int>(handle_));
     }
 
 #if HAS_LIBDISPLAY_INFO
@@ -1241,6 +1251,10 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
   // (successfully or not).
   validated_composition_.reset();
 
+  if (a_args && client_target_copier_ && !CopyClientTarget(*a_args)) {
+    a_args.reset();
+  }
+
   if (!a_args) {
     /* Only this frame is lost: the client target slot retries its import
      * (HwcBufferCache::GetFb), and a new buffer is imported afresh. */
@@ -1261,6 +1275,24 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
   }
   out_present_fence = result->present_fence;
   ApplyCommitChanges(*a_args, *result);
+  return true;
+}
+
+bool HwcDisplay::CopyClientTarget(AtomicCommitArgs &a_args) {
+  const auto &client_fb = client_layer_.GetLayerData().fb;
+  if (!a_args.composition || !client_fb) {
+    return true;
+  }
+  for (auto &joining : a_args.composition->plan) {
+    if (joining.layer.fb != client_fb) {
+      continue;
+    }
+    auto copy = client_target_copier_->Copy(joining.layer);
+    if (!copy) {
+      return false;
+    }
+    joining.layer = std::move(copy.value());
+  }
   return true;
 }
 

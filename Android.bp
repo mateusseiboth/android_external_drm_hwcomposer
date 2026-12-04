@@ -127,6 +127,7 @@ filegroup {
         "backend/ClientBackend.cpp",
         "backend/GenericBackend.cpp",
 
+        "hwc/ClientTargetCopier.cpp",
         "hwc/HwcBufferCache.cpp",
         "hwc/HwcDisplay.cpp",
         "hwc/HwcDisplayConfigs.cpp",
