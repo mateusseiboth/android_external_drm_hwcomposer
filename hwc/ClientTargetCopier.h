@@ -17,6 +17,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -65,6 +66,8 @@ class ClientTargetCopier {
    * the composer commits a frame only after the previous one was shown. */
   static constexpr size_t kTargets = 3;
 
+  void LogCopy(const BufferInfo &bi, const Target &target,
+               std::chrono::steady_clock::time_point start);
   auto PrepareTargets(const BufferInfo &bi) -> bool;
   auto CreateTarget(const BufferInfo &bi) -> std::optional<Target>;
 
@@ -72,6 +75,7 @@ class ClientTargetCopier {
   DrmFbImporter *const importer_;
   std::array<std::optional<Target>, kTargets> targets_;
   size_t next_ = 0;
+  uint64_t copies_ = 0;
 };
 
 }  // namespace android::drm_hwcomposer

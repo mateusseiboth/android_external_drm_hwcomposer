@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cinttypes>
 #include <cstring>
 #include <utility>
@@ -158,6 +159,7 @@ auto ClientTargetCopier::Copy(const LayerData &layer)
     return std::nullopt;
   }
 
+  const auto started = std::chrono::steady_clock::now();
   Target &target = targets_[next_].value();
   const bool synced = SyncDmaBuf(src_fd,
                                  DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
@@ -172,6 +174,7 @@ auto ClientTargetCopier::Copy(const LayerData &layer)
     SyncDmaBuf(src_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
   }
   munmap(src, src_size);
+  LogCopy(bi, target, started);
 
   next_ = (next_ + 1) % kTargets;
 
@@ -179,6 +182,33 @@ auto ClientTargetCopier::Copy(const LayerData &layer)
   copy.fb = target.fb;
   copy.acquire_fence = {};
   return copy;
+}
+
+/* The first copy says what is being copied, and a slow one is logged (capped):
+ * the copy runs in the composer's present call, so a copy over a frame stalls
+ * SurfaceFlinger for every display. */
+void ClientTargetCopier::LogCopy(const BufferInfo &bi, const Target &target,
+                                 std::chrono::steady_clock::time_point start) {
+  constexpr auto kSlowCopy = std::chrono::milliseconds(12);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed)
+                      .count();
+  ALOGI_IF(copies_ == 0,
+           "First copy of a client target: %ux%u %c%c%c%c pitch %u to pitch %u "
+           "of the display's GPU, %" PRId64 " ms",
+           bi.width, bi.height, bi.format, bi.format >> 8, bi.format >> 16,
+           bi.format >> 24, bi.pitches[0], target.pitch,
+           static_cast<int64_t>(ms));
+  copies_++;
+  if (elapsed <= kSlowCopy) {
+    return;
+  }
+  static std::atomic<uint32_t> slow;
+  const uint32_t count = ++slow;
+  ALOGW_IF(IsLogDue(count),
+           "Copy of the client target took %" PRId64
+           " ms (%u slow copies of %" PRIu64 ")",
+           static_cast<int64_t>(ms), count, copies_);
 }
 
 auto ClientTargetCopier::PrepareTargets(const BufferInfo &bi) -> bool {
