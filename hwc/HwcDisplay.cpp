@@ -733,8 +733,13 @@ bool HwcDisplay::Init() {
     }
 #endif
 
-    // Attempt to initialize backlight
-    auto backlights = SysfsBacklightController::EnumerateBacklights();
+    // Attempt to initialize backlight. The laptop panel's backlight belongs to
+    // the internal connector only: an external monitor (HDMI, DisplayPort) that
+    // took it too made every brightness and power change of the monitor set the
+    // panel's backlight, with a state of its own, and the panel flickered.
+    auto backlights = pipeline_->connector->Get()->IsInternal()
+                          ? SysfsBacklightController::EnumerateBacklights()
+                          : std::set<std::string>();
     for (const auto &name : backlights) {
       // TODO(seanpaul): logic to associate backlight with connector
       backlight_controller_ = SysfsBacklightController::CreateInstanceFromName(
