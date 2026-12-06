@@ -317,9 +317,10 @@ class HwcDisplay : public ICompositorDisplay {
 
   bool CommitStagedComposition(SharedFd &out_present_fence);
 
-  // Puts a fresh copy of the client target in |a_args| for a display on
-  // another GPU (client_target_copier_). False when no copy could be made.
-  bool CopyClientTarget(AtomicCommitArgs &a_args);
+  // Hands the client target of |a_args| over to the copy thread of a display
+  // on another GPU (client_target_copier_), which flips the plane to the copy.
+  // The result says whether the frame still needs a commit of its own.
+  ClientTargetCopier::Result PresentClientTarget(AtomicCommitArgs &a_args);
 
   // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
   // This should be called after a successful commit.

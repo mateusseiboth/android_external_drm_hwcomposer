@@ -90,6 +90,11 @@ class DrmPlane : public PipelineBindable<DrmPlane> {
     return plane_->plane_id;
   }
 
+  /* Id of the plane's FB_ID property, to change only the framebuffer. */
+  auto GetFbPropertyId() const {
+    return fb_property_.GetId();
+  }
+
   auto HasColorPipeline() const -> bool {
     return !color_pipeline_.color_ops.empty();
   }

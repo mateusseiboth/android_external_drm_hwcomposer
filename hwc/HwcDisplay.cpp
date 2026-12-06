@@ -675,6 +675,8 @@ void HwcDisplay::Teardown() {
 
 void HwcDisplay::Deinit() {
   if (pipeline_ != nullptr) {
+    /* No flip may land after the teardown. */
+    client_target_copier_.reset();
     AtomicCommitArgs a_args{};
     a_args.composition = std::make_shared<LayerToPlaneJoiningPlan>();
     ExecuteAtomicCommit(a_args);
@@ -687,7 +689,6 @@ void HwcDisplay::Deinit() {
     flatcon_.reset();
     hdcpcon_.reset();
     backlight_controller_.reset();
-    client_target_copier_.reset();
   }
 
   if (vsync_worker_) {
@@ -1251,8 +1252,12 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
   // (successfully or not).
   validated_composition_.reset();
 
-  if (a_args && client_target_copier_ && !CopyClientTarget(*a_args)) {
-    a_args.reset();
+  auto copy_result = ClientTargetCopier::Result::kCommit;
+  if (a_args && client_target_copier_) {
+    copy_result = PresentClientTarget(*a_args);
+    if (copy_result == ClientTargetCopier::Result::kFailed) {
+      a_args.reset();
+    }
   }
 
   if (!a_args) {
@@ -1268,32 +1273,45 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
     return false;
   }
 
+  /* The copy thread shows the frame: no present fence to wait for, and the
+   * display's commit and its vsync pacing are not needed. */
+  if (copy_result == ClientTargetCopier::Result::kFlip) {
+    return true;
+  }
+
   auto result = ExecuteAtomicCommit(*a_args);
   if (!result) {
+    if (client_target_copier_) {
+      client_target_copier_->NoteCommitFailed();
+    }
     ALOGE("Failed to commit the frame composition.");
     return false;
+  }
+  if (client_target_copier_) {
+    client_target_copier_->NoteCommitted(*a_args);
   }
   out_present_fence = result->present_fence;
   ApplyCommitChanges(*a_args, *result);
   return true;
 }
 
-bool HwcDisplay::CopyClientTarget(AtomicCommitArgs &a_args) {
+ClientTargetCopier::Result HwcDisplay::PresentClientTarget(
+    AtomicCommitArgs &a_args) {
   const auto &client_fb = client_layer_.GetLayerData().fb;
   if (!a_args.composition || !client_fb) {
-    return true;
+    return ClientTargetCopier::Result::kCommit;
   }
   for (auto &joining : a_args.composition->plan) {
     if (joining.layer.fb != client_fb) {
       continue;
     }
-    auto copy = client_target_copier_->Copy(joining.layer);
-    if (!copy) {
-      return false;
-    }
-    joining.layer = std::move(copy.value());
+    const auto *plane = joining.plane->Get();
+    const bool active = GetPipe().atomic_commit_sink->IsActive();
+    return client_target_copier_->Present(joining.layer, a_args,
+                                          plane->GetId(),
+                                          plane->GetFbPropertyId(), active);
   }
-  return true;
+  return ClientTargetCopier::Result::kCommit;
 }
 
 void HwcDisplay::ApplyCommitChanges(const AtomicCommitArgs &a_args,

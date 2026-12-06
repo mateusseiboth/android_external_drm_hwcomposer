@@ -64,6 +64,7 @@ cc_defaults {
 
     header_libs: [
         "drm_hwcomposer_headers",
+        "gl_headers",
     ],
 
     cflags: [
@@ -127,7 +128,9 @@ filegroup {
         "backend/ClientBackend.cpp",
         "backend/GenericBackend.cpp",
 
+        "hwc/ClientTargetBlitter.cpp",
         "hwc/ClientTargetCopier.cpp",
+        "hwc/EglBlitter.cpp",
         "hwc/HwcBufferCache.cpp",
         "hwc/HwcDisplay.cpp",
         "hwc/HwcDisplayConfigs.cpp",
