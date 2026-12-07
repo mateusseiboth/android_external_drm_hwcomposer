@@ -1081,6 +1081,8 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
       staged_mode_change_time_ <= ResourceManager::GetTimeMonotonicNs()) {
     const auto *staged_config = GetConfig(staged_mode_config_id_.value());
     if (staged_config == nullptr) {
+      ALOGE("No commit: staged config %u is unknown",
+            staged_mode_config_id_.value());
       return std::nullopt;
     }
 
@@ -1123,6 +1125,11 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
   }
 
   if (!a_args.composition) {
+    static std::atomic<uint32_t> no_plan;
+    const uint32_t count = ++no_plan;
+    ALOGE_IF(IsLogDue(count),
+             "No commit: no plan for the layers of display %d (%u times)",
+             static_cast<int>(handle_), count);
     return std::nullopt;
   }
 
@@ -1213,17 +1220,31 @@ HwcDisplay::CreateLayerToPlaneJoiningPlan(
   std::vector<LayerData> composition_layers;
 
   // now that they're ordered by z, add them to the composition
+  std::optional<LayerData> copied_client;
   for (const auto &[_, layer] : z_map) {
     if (!layer->IsLayerUsableAsDevice()) {
       return nullptr;
     }
     composition_layers.emplace_back(layer->GetLayerData());
+    /* A display of another GPU scans out a copy of the client target, in the
+     * copy's format: the plane is checked against that one. */
+    if (client_target_copier_ && layer == &client_layer_ &&
+        composition_layers.back().bi) {
+      copied_client = composition_layers.back();
+      auto &bi = composition_layers.back().bi.value();
+      bi.format = client_target_copier_->GetScanoutFormat(bi);
+    }
   }
   auto composition = LayerToPlaneJoiningPlan::
       CreateLayerToPlaneJoiningPlan(GetPipe(), std::move(composition_layers),
                                     cursor_layer);
   if (composition) {
     composition->client_z_order = client_z_order;
+    for (auto &joining : composition->plan) {
+      if (copied_client && joining.layer.fb == copied_client->fb) {
+        joining.layer = copied_client.value();
+      }
+    }
   }
   return composition;
 }

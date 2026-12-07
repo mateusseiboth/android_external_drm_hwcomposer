@@ -123,6 +123,12 @@ ClientTargetCopier::~ClientTargetCopier() {
   thread_.join();
 }
 
+auto ClientTargetCopier::GetScanoutFormat(const BufferInfo &bi) -> uint32_t {
+  const std::lock_guard lock(mutex_);
+  return blitter_ready_ && blitter_ ? blitter_->GetDestinationFormat(bi)
+                                    : bi.format;
+}
+
 auto ClientTargetCopier::GetFb(const BufferInfo &bi)
     -> std::shared_ptr<DrmFbIdHandle> {
   if (!IsBlittable(bi)) {
@@ -149,6 +155,10 @@ auto ClientTargetCopier::Present(LayerData &layer, const AtomicCommitArgs &args,
                                  uint32_t plane_id, uint32_t fb_property_id,
                                  bool display_active) -> Result {
   if (!layer.bi) {
+    static std::atomic<uint32_t> no_bi;
+    const uint32_t count = ++no_bi;
+    ALOGE_IF(IsLogDue(count), "Client target has no buffer info (%u times)",
+             count);
     return Result::kFailed;
   }
   const BufferInfo &bi = layer.bi.value();

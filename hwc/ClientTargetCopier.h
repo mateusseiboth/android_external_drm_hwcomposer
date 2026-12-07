@@ -90,6 +90,10 @@ class ClientTargetCopier {
    * copied or while the copy path is not ready. */
   auto GetFb(const BufferInfo &bi) -> std::shared_ptr<DrmFbIdHandle>;
 
+  /* The format a copy of |bi| is scanned out in, for the plane check of the
+   * client layer: the plane shows the copy, not the client target. */
+  auto GetScanoutFormat(const BufferInfo &bi) -> uint32_t;
+
   /* The commit of |args| that Present asked for went through, or failed: from
    * now on (or no more) the thread may flip the plane. */
   void NoteCommitted(const AtomicCommitArgs &args);
