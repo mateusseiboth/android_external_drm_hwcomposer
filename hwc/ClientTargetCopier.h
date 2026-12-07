@@ -84,6 +84,12 @@ class ClientTargetCopier {
                uint32_t plane_id, uint32_t fb_property_id, bool display_active)
       -> Result;
 
+  /* A framebuffer of the display's device with the size of |bi|, the copy
+   * shown latest, for the client layer to be planned onto the display's plane
+   * before Present hands it the real copy. Null for a buffer that cannot be
+   * copied or while the copy path is not ready. */
+  auto GetFb(const BufferInfo &bi) -> std::shared_ptr<DrmFbIdHandle>;
+
   /* The commit of |args| that Present asked for went through, or failed: from
    * now on (or no more) the thread may flip the plane. */
   void NoteCommitted(const AtomicCommitArgs &args);

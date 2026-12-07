@@ -123,6 +123,28 @@ ClientTargetCopier::~ClientTargetCopier() {
   thread_.join();
 }
 
+auto ClientTargetCopier::GetFb(const BufferInfo &bi)
+    -> std::shared_ptr<DrmFbIdHandle> {
+  if (!IsBlittable(bi)) {
+    LogNotBlittable(bi);
+    return {};
+  }
+  const std::lock_guard lock(mutex_);
+  if (!blitter_ready_) {
+    return {};
+  }
+  const bool pool_fits = pool_ && pool_->width == bi.width &&
+                         pool_->height == bi.height &&
+                         pool_->src_format == bi.format;
+  if (!pool_fits && !CreatePool(bi)) {
+    return {};
+  }
+  if (published_ == kNone) {
+    return {};
+  }
+  return pool_->buffers[published_].fb;
+}
+
 auto ClientTargetCopier::Present(LayerData &layer, const AtomicCommitArgs &args,
                                  uint32_t plane_id, uint32_t fb_property_id,
                                  bool display_active) -> Result {
