@@ -53,15 +53,28 @@ auto SyncDmaBuf(int fd, uint64_t flags) -> bool {
   return ret == 0;
 }
 
+/* 8 bits per channel with red in the first byte (R, G, B, A in memory). */
+auto IsRedFirst(uint32_t format) -> bool {
+  return format == DRM_FORMAT_ABGR8888 || format == DRM_FORMAT_XBGR8888;
+}
+
+auto IsEightBitRgb(uint32_t format) -> bool {
+  return IsRedFirst(format) || format == DRM_FORMAT_ARGB8888 ||
+         format == DRM_FORMAT_XRGB8888;
+}
+
 class CpuBlitter : public ClientTargetBlitter {
  public:
   auto GetName() const -> const char * override {
     return "CPU";
   }
 
-  /* The bits are copied as they are, so the format stays. */
+  /* XRGB8888 is the format every KMS driver scans out (bochs, the VM's second
+   * card, takes nothing else): an 8 bit RGB client target is written in it,
+   * with red and blue swapped for the ABGR/XBGR ones Android renders to. The
+   * 10 bit formats are copied as they are. */
   auto GetDestinationFormat(const BufferInfo &src) const -> uint32_t override {
-    return src.format;
+    return IsEightBitRgb(src.format) ? DRM_FORMAT_XRGB8888 : src.format;
   }
 
   auto Blit(const BufferInfo &src, const ScanoutBuffer &dst) -> bool override {
@@ -80,9 +93,20 @@ class CpuBlitter : public ClientTargetBlitter {
     const auto *src_pixels = static_cast<const uint8_t *>(mapping) +
                              src.offsets[0];
     const size_t row_size = size_t(src.width) * kBytesPerPixel;
+    const bool swap_red_blue = IsRedFirst(src.format);
     for (size_t row = 0; row < src.height; row++) {
-      memcpy(dst.pixels + (row * dst.pitch),
-             src_pixels + (row * src.pitches[0]), row_size);
+      uint8_t *dst_row = dst.pixels + (row * dst.pitch);
+      const uint8_t *src_row = src_pixels + (row * src.pitches[0]);
+      if (!swap_red_blue) {
+        memcpy(dst_row, src_row, row_size);
+        continue;
+      }
+      for (size_t x = 0; x < row_size; x += kBytesPerPixel) {
+        dst_row[x] = src_row[x + 2];
+        dst_row[x + 1] = src_row[x + 1];
+        dst_row[x + 2] = src_row[x];
+        dst_row[x + 3] = 0xff;
+      }
     }
     if (synced) {
       SyncDmaBuf(src_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
