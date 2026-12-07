@@ -40,6 +40,7 @@
 #include "drm/DrmDevice.h"
 #include "drm/DrmDisplayPipeline.h"
 #include "drm/DrmFbImporter.h"
+#include "drm/DrmPlane.h"
 #include "drm/DrmHwc.h"
 #include "drm/VSyncWorker.h"
 #include "hwc/HwcLayer.h"
