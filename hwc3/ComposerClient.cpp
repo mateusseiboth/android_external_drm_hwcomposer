@@ -460,14 +460,25 @@ static auto ImportFb(HwcDisplay* display,
   return display->GetPipe().importer->GetOrCreateFbId(&bi);
 }
 
+/* The client target goes through its display, which converts it for a screen
+ * that cannot scan it out as it is (hyperv_drm takes XRGB8888 alone). */
+static auto ImportLayerFb(HwcDisplay* display, const HwcLayer& layer,
+                          ::android::drm_hwcomposer::BufferInfo& bi)
+    -> std::shared_ptr<::android::drm_hwcomposer::DrmFbIdHandle> {
+  if (&layer != &display->GetClientLayer() || display->IsInHeadlessMode()) {
+    return ImportFb(display, bi);
+  }
+  return display->ImportClientTargetFb(bi);
+}
+
 static auto GetBufferCache(HwcDisplay* parent, HwcLayer& layer)
     -> std::shared_ptr<GrallocBufferCache> {
   auto frontend_private_data = layer.GetFrontendPrivateData();
   if (!frontend_private_data) {
     frontend_private_data = std::make_shared<GrallocBufferCache>(
-        [parent](auto& bi)
+        [parent, &layer](auto& bi)
             -> std::shared_ptr<::android::drm_hwcomposer::DrmFbIdHandle> {
-          return ImportFb(parent, bi);
+          return ImportLayerFb(parent, layer, bi);
         });
     layer.SetFrontendPrivateData(frontend_private_data);
   }

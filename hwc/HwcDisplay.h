@@ -23,6 +23,7 @@
 #include "compositor/ICompositorDisplay.h"
 #include "compositor/LayerData.h"
 #include "drm/drm_mode.h"
+#include "hwc/ClientTargetConverter.h"
 #include "hwc/HwcDisplayConfigs.h"
 #include "hwc/HwcLayer.h"
 #include "utils/BacklightController.h"
@@ -272,6 +273,10 @@ class HwcDisplay : public ICompositorDisplay {
     return client_layer_;
   }
 
+  // A framebuffer for the client target |bi|: of the buffer itself, or of the
+  // buffer the converter copies it into on a screen that cannot scan it out.
+  auto ImportClientTargetFb(BufferInfo &bi) -> std::shared_ptr<DrmFbIdHandle>;
+
   auto &GetWritebackLayer() {
     return writeback_layer_;
   }
@@ -308,6 +313,15 @@ class HwcDisplay : public ICompositorDisplay {
       const CompositionPlanner::CompositionTypeMap &composition_types) const;
 
   bool CommitStagedComposition(SharedFd &out_present_fence);
+
+  // The client layer as the primary plane takes it: on a display that
+  // converts its client target, the converter's buffer on screen and its
+  // format, until ConvertClientTarget puts the new frame in its place.
+  LayerData GetClientLayerDataForPlane() const;
+
+  // Converts the client target of |a_args| into the buffer the commit scans
+  // out (client_target_converter_). False loses the frame.
+  bool ConvertClientTarget(AtomicCommitArgs &a_args);
 
   // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
   // This should be called after a successful commit.
@@ -401,6 +415,13 @@ class HwcDisplay : public ICompositorDisplay {
   std::unique_ptr<DisplayConfigurationResultReporter> config_result_reporter_;
 
   std::unique_ptr<BacklightController> backlight_controller_;
+
+  // Set when the screen cannot scan out the client target as it is: each
+  // frame is converted (ClientTargetConverter).
+  std::unique_ptr<ClientTargetConverter> client_target_converter_;
+  // A client target was scanned out as it is since Init: a later refusal is
+  // a passing one, not a screen that needs the converter.
+  bool client_target_scanned_out_ = false;
 };
 
 }  // namespace android::drm_hwcomposer

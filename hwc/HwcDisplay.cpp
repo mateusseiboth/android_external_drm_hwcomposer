@@ -687,6 +687,7 @@ void HwcDisplay::Deinit() {
     flatcon_.reset();
     hdcpcon_.reset();
     backlight_controller_.reset();
+    client_target_converter_.reset();
   }
 
   if (vsync_worker_) {
@@ -750,6 +751,15 @@ bool HwcDisplay::Init() {
         break;
       }
     }
+  }
+
+  // A screen of a PC or VM without a 3D GPU (hyperv_drm, vboxvideo, cirrus)
+  // scans out XRGB8888 alone, not the RGBA client target.
+  client_target_scanned_out_ = false;
+  if (!is_virtual_ && !IsInHeadlessMode()) {
+    client_target_converter_ = ClientTargetConverter::CreateIfNeeded(
+        *pipeline_->device, *pipeline_->importer,
+        *pipeline_->primary_plane->Get());
   }
 
   HwcLayer::LayerProperties lp;
@@ -1101,7 +1111,7 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
         return std::nullopt;
       }
       composition.composition_plan->plan[client_z_order.value()]
-          .layer = client_layer_.GetLayerData();
+          .layer = GetClientLayerDataForPlane();
     }
     a_args.composition = composition.composition_plan;
   } else {
@@ -1205,7 +1215,9 @@ HwcDisplay::CreateLayerToPlaneJoiningPlan(
     if (!layer->IsLayerUsableAsDevice()) {
       return nullptr;
     }
-    composition_layers.emplace_back(layer->GetLayerData());
+    composition_layers.emplace_back(layer == &client_layer_
+                                        ? GetClientLayerDataForPlane()
+                                        : layer->GetLayerData());
   }
   auto composition = LayerToPlaneJoiningPlan::
       CreateLayerToPlaneJoiningPlan(GetPipe(), std::move(composition_layers),
@@ -1254,6 +1266,10 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
     return false;
   }
 
+  if (client_target_converter_ && !ConvertClientTarget(*a_args)) {
+    return false;
+  }
+
   auto result = ExecuteAtomicCommit(*a_args);
   if (!result) {
     ALOGE("Failed to commit the frame composition.");
@@ -1261,6 +1277,51 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
   }
   out_present_fence = result->present_fence;
   ApplyCommitChanges(*a_args, *result);
+  return true;
+}
+
+auto HwcDisplay::ImportClientTargetFb(BufferInfo &bi)
+    -> std::shared_ptr<DrmFbIdHandle> {
+  if (client_target_converter_) {
+    return client_target_converter_->GetFb(bi);
+  }
+  auto fb = GetPipe().importer->GetOrCreateFbId(&bi);
+  if (fb) {
+    client_target_scanned_out_ = true;
+    return fb;
+  }
+  if (client_target_scanned_out_ || is_virtual_) {
+    return nullptr;
+  }
+  // Never scanned out as it is: a screen with no 3D GPU behind it, such as
+  // VirtualBox's VMSVGA with 3D off.
+  client_target_converter_ = ClientTargetConverter::CreateForRefused(
+      *pipeline_->device, *pipeline_->importer,
+      *pipeline_->primary_plane->Get(), bi);
+  return client_target_converter_ ? client_target_converter_->GetFb(bi)
+                                  : nullptr;
+}
+
+LayerData HwcDisplay::GetClientLayerDataForPlane() const {
+  LayerData data = client_layer_.GetLayerData();
+  if (client_target_converter_ && data.bi && data.fb) {
+    data.bi->format = ClientTargetConverter::kScanoutFormat;
+    data.fb = client_target_converter_->GetShownFb();
+  }
+  return data;
+}
+
+bool HwcDisplay::ConvertClientTarget(AtomicCommitArgs &a_args) {
+  const auto shown = client_target_converter_->GetShownFb();
+  if (!a_args.composition || !shown) {
+    return true;
+  }
+  for (auto &joining : a_args.composition->plan) {
+    if (joining.layer.fb == shown) {
+      return client_target_converter_->Convert(client_layer_.GetLayerData(),
+                                               joining.layer);
+    }
+  }
   return true;
 }
 
@@ -1469,7 +1530,7 @@ std::optional<LayerData> HwcDisplay::GetModesetLayerData(
       active_config->mode.GetRawMode().hdisplay == new_width &&
       active_config->mode.GetRawMode().vdisplay == new_height) {
     ALOGV("Use existing client_layer for config.");
-    return client_layer_.GetLayerData();
+    return GetClientLayerDataForPlane();
   }
 
   ALOGV("Allocate modeset buffer.");
