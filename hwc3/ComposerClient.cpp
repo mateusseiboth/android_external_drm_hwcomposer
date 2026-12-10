@@ -465,10 +465,14 @@ static auto ImportFb(HwcDisplay* display,
 static auto ImportLayerFb(HwcDisplay* display, const HwcLayer& layer,
                           ::android::drm_hwcomposer::BufferInfo& bi)
     -> std::shared_ptr<::android::drm_hwcomposer::DrmFbIdHandle> {
-  if (&layer != &display->GetClientLayer() || display->IsInHeadlessMode()) {
-    return ImportFb(display, bi);
+  if (&layer == &display->GetClientLayer() && !display->IsInHeadlessMode()) {
+    return display->ImportClientTargetFb(bi);
   }
-  return display->ImportClientTargetFb(bi);
+  /* A display on another GPU than the one that renders cannot scan out the
+   * renderer's buffers: its other layers get no framebuffer and go to client
+   * composition. */
+  return display->GetClientTargetCopier() == nullptr ? ImportFb(display, bi)
+                                                     : nullptr;
 }
 
 static auto GetBufferCache(HwcDisplay* parent, HwcLayer& layer)

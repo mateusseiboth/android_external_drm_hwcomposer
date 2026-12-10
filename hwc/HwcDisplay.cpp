@@ -41,6 +41,7 @@
 #include "drm/DrmDisplayPipeline.h"
 #include "drm/DrmFbImporter.h"
 #include "drm/DrmHwc.h"
+#include "drm/DrmPlane.h"
 #include "drm/VSyncWorker.h"
 #include "hwc/HwcLayer.h"
 #include "stats/DisplayConfigurationResultReporter.h"
@@ -687,6 +688,8 @@ void HwcDisplay::Deinit() {
     flatcon_.reset();
     hdcpcon_.reset();
     backlight_controller_.reset();
+    /* No flip may land after the teardown. */
+    client_target_copier_.reset();
     client_target_converter_.reset();
   }
 
@@ -756,7 +759,18 @@ bool HwcDisplay::Init() {
   // A screen of a PC or VM without a 3D GPU (hyperv_drm, vboxvideo, cirrus)
   // scans out XRGB8888 alone, not the RGBA client target.
   client_target_scanned_out_ = false;
-  if (!is_virtual_ && !IsInHeadlessMode()) {
+  // A screen of another GPU than the one that renders (the HDMI port of a
+  // laptop's discrete GPU, with the panel on the integrated one) shows copies
+  // of the client target instead.
+  if (!is_virtual_ && !IsInHeadlessMode() &&
+      !pipeline_->device->IsRenderGpu()) {
+    client_target_copier_ = std::make_unique<
+        ClientTargetCopier>(*pipeline_->device, *pipeline_->importer);
+    ALOGI(
+        "Display %d is on another GPU than the renderer: it shows copies of "
+        "its client target",
+        static_cast<int>(handle_));
+  } else if (!is_virtual_ && !IsInHeadlessMode()) {
     client_target_converter_ = ClientTargetConverter::CreateIfNeeded(
         *pipeline_->device, *pipeline_->importer,
         *pipeline_->primary_plane->Get());
@@ -1121,6 +1135,11 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
   }
 
   if (!a_args.composition) {
+    static std::atomic<uint32_t> no_plan;
+    const uint32_t count = ++no_plan;
+    ALOGE_IF(IsLogDue(count),
+             "No commit: no plan for the layers of display %d (%u times)",
+             static_cast<int>(handle_), count);
     return std::nullopt;
   }
 
@@ -1209,6 +1228,7 @@ HwcDisplay::CreateLayerToPlaneJoiningPlan(
   ALOGW_IF(z_map.empty() && !cursor_layer.has_value(), "Empty composition");
 
   std::vector<LayerData> composition_layers;
+  std::optional<LayerData> copied_client;
 
   // now that they're ordered by z, add them to the composition
   for (const auto &[_, layer] : z_map) {
@@ -1218,12 +1238,25 @@ HwcDisplay::CreateLayerToPlaneJoiningPlan(
     composition_layers.emplace_back(layer == &client_layer_
                                         ? GetClientLayerDataForPlane()
                                         : layer->GetLayerData());
+    /* A display of another GPU scans out a copy of the client target, in the
+     * copy's format: the plane is checked against that one. */
+    if (client_target_copier_ && layer == &client_layer_ &&
+        composition_layers.back().bi) {
+      copied_client = composition_layers.back();
+      auto &bi = composition_layers.back().bi.value();
+      bi.format = client_target_copier_->GetScanoutFormat(bi);
+    }
   }
   auto composition = LayerToPlaneJoiningPlan::
       CreateLayerToPlaneJoiningPlan(GetPipe(), std::move(composition_layers),
                                     cursor_layer);
   if (composition) {
     composition->client_z_order = client_z_order;
+    for (auto &joining : composition->plan) {
+      if (copied_client && joining.layer.fb == copied_client->fb) {
+        joining.layer = copied_client.value();
+      }
+    }
   }
   return composition;
 }
@@ -1270,18 +1303,61 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
     return false;
   }
 
+  auto copy_result = ClientTargetCopier::Result::kCommit;
+  if (client_target_copier_) {
+    copy_result = PresentClientTarget(*a_args);
+    if (copy_result == ClientTargetCopier::Result::kFailed) {
+      return false;
+    }
+  }
+
+  /* The copy thread shows the frame: no present fence to wait for, and the
+   * commit and its vsync pacing are not needed. The display of the panel
+   * never waits for this one. */
+  if (copy_result == ClientTargetCopier::Result::kFlip) {
+    return true;
+  }
+
   auto result = ExecuteAtomicCommit(*a_args);
   if (!result) {
+    if (client_target_copier_) {
+      client_target_copier_->NoteCommitFailed();
+    }
     ALOGE("Failed to commit the frame composition.");
     return false;
+  }
+  if (client_target_copier_) {
+    client_target_copier_->NoteCommitted(*a_args);
   }
   out_present_fence = result->present_fence;
   ApplyCommitChanges(*a_args, *result);
   return true;
 }
 
+ClientTargetCopier::Result HwcDisplay::PresentClientTarget(
+    AtomicCommitArgs &a_args) {
+  const auto &client_fb = client_layer_.GetLayerData().fb;
+  if (!a_args.composition || !client_fb) {
+    return ClientTargetCopier::Result::kCommit;
+  }
+  for (auto &joining : a_args.composition->plan) {
+    if (joining.layer.fb != client_fb) {
+      continue;
+    }
+    const auto *plane = joining.plane->Get();
+    const bool active = GetPipe().atomic_commit_sink->IsActive();
+    return client_target_copier_->Present(joining.layer, a_args,
+                                          plane->GetId(),
+                                          plane->GetFbPropertyId(), active);
+  }
+  return ClientTargetCopier::Result::kCommit;
+}
+
 auto HwcDisplay::ImportClientTargetFb(BufferInfo &bi)
     -> std::shared_ptr<DrmFbIdHandle> {
+  if (client_target_copier_) {
+    return client_target_copier_->GetFb(bi);
+  }
   if (client_target_converter_) {
     return client_target_converter_->GetFb(bi);
   }

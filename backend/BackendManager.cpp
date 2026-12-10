@@ -83,6 +83,14 @@ std::unique_ptr<DrmDisplayPipeline> BackendManager::CreatePipelineForConnector(
     backend_name = driver_name;
   }
 
+  /* A display on another GPU than the one that renders cannot scan out the
+   * renderer's buffers, so no layer may reach its planes: SurfaceFlinger draws
+   * all of them, the cursor included, into the client target. */
+  if (!connector.GetDev().IsRenderGpu() &&
+      Properties::GetBackendOverride().empty()) {
+    backend_name = "client";
+  }
+
   auto *backend = GetBackendByName(backend_name);
   if (backend == nullptr) {
     ALOGE("Failed to find backend '%s' for '%s' and driver '%s'",

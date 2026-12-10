@@ -24,6 +24,7 @@
 #include "compositor/LayerData.h"
 #include "drm/drm_mode.h"
 #include "hwc/ClientTargetConverter.h"
+#include "hwc/ClientTargetCopier.h"
 #include "hwc/HwcDisplayConfigs.h"
 #include "hwc/HwcLayer.h"
 #include "utils/BacklightController.h"
@@ -277,6 +278,13 @@ class HwcDisplay : public ICompositorDisplay {
   // buffer the converter copies it into on a screen that cannot scan it out.
   auto ImportClientTargetFb(BufferInfo &bi) -> std::shared_ptr<DrmFbIdHandle>;
 
+  // Set when the display is on another GPU than the one that renders: only
+  // copies of its client target are scanned out, every layer is client
+  // composited.
+  auto GetClientTargetCopier() -> ClientTargetCopier * {
+    return client_target_copier_.get();
+  }
+
   auto &GetWritebackLayer() {
     return writeback_layer_;
   }
@@ -322,6 +330,11 @@ class HwcDisplay : public ICompositorDisplay {
   // Converts the client target of |a_args| into the buffer the commit scans
   // out (client_target_converter_). False loses the frame.
   bool ConvertClientTarget(AtomicCommitArgs &a_args);
+
+  // Hands the client target of |a_args| over to the copy thread of a display
+  // on another GPU (client_target_copier_), which flips the plane to the copy.
+  // The result says whether the frame still needs a commit of its own.
+  ClientTargetCopier::Result PresentClientTarget(AtomicCommitArgs &a_args);
 
   // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
   // This should be called after a successful commit.
@@ -419,6 +432,9 @@ class HwcDisplay : public ICompositorDisplay {
   // Set when the screen cannot scan out the client target as it is: each
   // frame is converted (ClientTargetConverter).
   std::unique_ptr<ClientTargetConverter> client_target_converter_;
+  // Set on a display of another GPU than the renderer's: each frame's client
+  // target is copied into a buffer of the display's GPU (ClientTargetCopier).
+  std::unique_ptr<ClientTargetCopier> client_target_copier_;
   // A client target was scanned out as it is since Init: a later refusal is
   // a passing one, not a screen that needs the converter.
   bool client_target_scanned_out_ = false;
