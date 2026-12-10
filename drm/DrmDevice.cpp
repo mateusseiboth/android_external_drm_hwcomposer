@@ -17,12 +17,20 @@
 #include "DrmDevice.h"
 
 #include <drm_fourcc.h>
+#include <fcntl.h>
+#include <glob.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include <array>
 #include <chrono>
 #include <cinttypes>
+#include <climits>
+#include <cstring>
 #include <cstdint>
 #include <string>
 #include <thread>
@@ -44,6 +52,57 @@
 namespace android::drm_hwcomposer {
 
 DrmDevice::~DrmDevice() = default;
+
+/* The device of a DRM node in sysfs, such as
+ * /sys/devices/pci0000:00/0000:00:02.0. Empty when sysfs does not say. */
+static auto GetSysfsDevice(dev_t rdev) -> std::string {
+  const std::string link = "/sys/dev/char/" + std::to_string(major(rdev)) +
+                           ":" + std::to_string(minor(rdev)) + "/device";
+  std::array<char, PATH_MAX> path{};
+  if (realpath(link.c_str(), path.data()) == nullptr) {
+    return {};
+  }
+  return path.data();
+}
+
+/* The sysfs device of the GPU that drives the laptop's own panel (eDP, LVDS or
+ * DSI connected), the one gralloc allocates on and OpenGL draws with (minigbm's
+ * gbm_mesa, pc-gpu-power.sh). Empty without such a panel: a desktop, a VM. */
+static auto FindPanelGpu() -> std::string {
+  constexpr std::array<const char *, 3> kPatterns = {
+      "/sys/class/drm/card*-eDP-*/status",
+      "/sys/class/drm/card*-LVDS-*/status",
+      "/sys/class/drm/card*-DSI-*/status",
+  };
+  for (const char *pattern : kPatterns) {
+    glob_t found{};
+    if (glob(pattern, 0, nullptr, &found) != 0) {
+      continue;
+    }
+    std::string panel_gpu;
+    for (size_t i = 0; i < found.gl_pathc && panel_gpu.empty(); i++) {
+      const std::string status = found.gl_pathv[i];
+      auto file = MakeUniqueFd(open(status.c_str(), O_RDONLY | O_CLOEXEC));
+      std::array<char, 16> text{};
+      const bool is_connected = file &&
+                                read(*file, text.data(), text.size() - 1) > 0 &&
+                                strncmp(text.data(), "connected", 9) == 0;
+      if (!is_connected) {
+        continue;
+      }
+      std::array<char, PATH_MAX> path{};
+      const std::string link = status.substr(0, status.rfind('/')) + "/device";
+      if (realpath(link.c_str(), path.data()) != nullptr) {
+        panel_gpu = path.data();
+      }
+    }
+    globfree(&found);
+    if (!panel_gpu.empty()) {
+      return panel_gpu;
+    }
+  }
+  return {};
+}
 
 auto DrmDevice::CreateInstance(std::string const &path,
                                ResourceManager *res_man, uint32_t index)
@@ -106,6 +165,18 @@ auto DrmDevice::Init(const char *path) -> int {
     cap_value = 0;
   }
   HasAddFb2ModifiersSupport_ = cap_value != 0;
+
+  /* The panel's GPU renders. Without a panel, or when sysfs cannot tell, the
+   * device counts as the renderer's, as before there was a second GPU to tell
+   * apart: only a laptop with its panel on one GPU and a screen on another one
+   * copies frames. */
+  struct stat card{};
+  const auto panel_gpu = FindPanelGpu();
+  const auto device = fstat(*GetFd(), &card) == 0 ? GetSysfsDevice(card.st_rdev)
+                                                  : std::string();
+  is_render_gpu_ = panel_gpu.empty() || device.empty() || device == panel_gpu;
+  ALOGI_IF(!is_render_gpu_, "%s is not on the GPU of the panel (%s)", path,
+           panel_gpu.c_str());
 
   uint64_t cursor_width = 0;
   uint64_t cursor_height = 0;
