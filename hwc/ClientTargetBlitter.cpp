@@ -122,8 +122,11 @@ auto IsBlittable(const BufferInfo &bi) -> bool {
   const bool known_format = std::find(kBlittableFormats.begin(),
                                       kBlittableFormats.end(),
                                       bi.format) != kBlittableFormats.end();
-  return known_format && bi.modifiers[0] == DRM_FORMAT_MOD_LINEAR &&
-         bi.prime_fds[0] >= 0 && bi.pitches[0] >= bi.width * kBytesPerPixel;
+  // Gralloc hands linear buffers with an implicit modifier (INVALID): treated as linear, as
+  // the converter does.
+  const bool linear = bi.modifiers[0] == DRM_FORMAT_MOD_LINEAR ||
+                      bi.modifiers[0] == DRM_FORMAT_MOD_INVALID;
+  return known_format && linear && bi.prime_fds[0] >= 0 && bi.pitches[0] >= bi.width * kBytesPerPixel;
 }
 
 auto CreateCpuBlitter() -> std::unique_ptr<ClientTargetBlitter> {

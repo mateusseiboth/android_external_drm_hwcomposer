@@ -53,6 +53,17 @@ namespace android::drm_hwcomposer {
 
 DrmDevice::~DrmDevice() = default;
 
+/* The connector and the card dirs of sysfs live below the device
+ * (.../0000:03:00.0/drm/card1/card1-eDP-1): cut at "/drm/" so every path names the PCI device
+ * itself and two of them compare equal when they are the same GPU. */
+static auto StripDrmNode(std::string path) -> std::string {
+  const auto drm = path.find("/drm/");
+  if (drm != std::string::npos) {
+    path.resize(drm);
+  }
+  return path;
+}
+
 /* The device of a DRM node in sysfs, such as
  * /sys/devices/pci0000:00/0000:00:02.0. Empty when sysfs does not say. */
 static auto GetSysfsDevice(dev_t rdev) -> std::string {
@@ -62,7 +73,7 @@ static auto GetSysfsDevice(dev_t rdev) -> std::string {
   if (realpath(link.c_str(), path.data()) == nullptr) {
     return {};
   }
-  return path.data();
+  return StripDrmNode(path.data());
 }
 
 /* The sysfs device of the GPU that drives the laptop's own panel (eDP, LVDS or
@@ -93,7 +104,7 @@ static auto FindPanelGpu() -> std::string {
       std::array<char, PATH_MAX> path{};
       const std::string link = status.substr(0, status.rfind('/')) + "/device";
       if (realpath(link.c_str(), path.data()) != nullptr) {
-        panel_gpu = path.data();
+        panel_gpu = StripDrmNode(path.data());
       }
     }
     globfree(&found);
