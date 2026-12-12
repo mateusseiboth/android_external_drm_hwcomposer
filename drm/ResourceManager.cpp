@@ -17,8 +17,10 @@
 #include "ResourceManager.h"
 
 #include <android-base/strings.h>
+#include <xf86drmMode.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <ctime>
 #include <sstream>
 
@@ -52,6 +54,9 @@ void ResourceManager::Init() {
 
   color_pipeline_enabled_ = Properties::UseColorPipeline();
   force_p3_support_ = Properties::ForceP3Support();
+  external_only_ = Properties::UseExternalDisplayOnly();
+  internal_held_back_ = false;
+  internal_hold_decided_ = false;
 
   // Could be a valid path or it can have at the end of it the wildcard %
   // which means that it will try open all devices until an error is met.
@@ -139,12 +144,81 @@ auto ResourceManager::GetTimeMonotonicNs() -> int64_t {
   return (int64_t(ts.tv_sec) * kNsInSec) + int64_t(ts.tv_nsec);
 }
 
+bool ResourceManager::HasUsableExternal(
+    const std::vector<DrmConnector *> &ordered_connectors) {
+  return std::any_of(ordered_connectors.begin(), ordered_connectors.end(),
+                     [](DrmConnector *conn) {
+                       return conn->IsExternal() && conn->IsConnected() &&
+                              !conn->GetModes().empty();
+                     });
+}
+
+/* "Use only the external display" (#283). The built-in panel is not given to
+ * the frontend while a monitor is connected, so the monitor takes the primary
+ * display (SurfaceFlinger cannot change its primary display while it runs):
+ * this is decided once, at the first look at the connectors, and so the monitor
+ * has to be connected when the PC starts. When the last monitor goes the panel
+ * comes back, whatever the setting says, so the PC is never left with no screen.
+ */
+bool ResourceManager::UpdateInternalHeldBack(
+    const std::vector<DrmConnector *> &ordered_connectors) {
+  if (!external_only_) {
+    return false;
+  }
+  if (!internal_hold_decided_) {
+    internal_hold_decided_ = true;
+    internal_held_back_ = HasUsableExternal(ordered_connectors);
+    ALOGI("Use only the external display: built-in panel %s",
+          internal_held_back_ ? "held back" : "kept, no monitor connected");
+  } else if (internal_held_back_ && !HasUsableExternal(ordered_connectors)) {
+    ALOGI("Use only the external display: the monitor is gone, built-in panel "
+          "back");
+    internal_held_back_ = false;
+  }
+  return internal_held_back_;
+}
+
+/* The panel is not driven by anyone while it is held back: the kernel keeps
+ * what the boot left on it, so turn it off (and with it its backlight). */
+void ResourceManager::TurnOffConnector(DrmConnector &conn) {
+  const auto &dpms = conn.GetDpmsProperty();
+  if (dpms.GetId() == 0) {
+    return;
+  }
+  const int err = drmModeConnectorSetProperty(*conn.GetDev().GetFd(),
+                                              conn.GetId(), dpms.GetId(),
+                                              DRM_MODE_DPMS_OFF);
+  if (err != 0) {
+    ALOGW("Failed to turn off %s: %d", conn.GetName().c_str(), err);
+  }
+}
+
 void ResourceManager::UpdateFrontendDisplays() {
   auto ordered_connectors = GetOrderedConnectors();
+  SyncConnectors(ordered_connectors);
+  // A monitor that has no pipeline gives the PC no screen at all: take the
+  // built-in panel back and look again.
+  if (internal_held_back_ &&
+      std::none_of(attached_pipelines_.begin(), attached_pipelines_.end(),
+                   [](const auto &p) { return p.first->IsExternal(); })) {
+    ALOGW("Use only the external display: no monitor could be attached");
+    internal_held_back_ = false;
+    SyncConnectors(ordered_connectors);
+  }
+  frontend_interface_->FinalizeDisplayBinding();
+}
+
+void ResourceManager::SyncConnectors(
+    const std::vector<DrmConnector *> &ordered_connectors) {
+  const bool hold_internal = UpdateInternalHeldBack(ordered_connectors);
 
   for (auto *conn : ordered_connectors) {
     conn->UpdateModes();
-    auto connected = conn->IsConnected();
+    const bool is_held_back = hold_internal && conn->IsInternal();
+    if (is_held_back && conn->IsConnected() && !conn->IsVirtual()) {
+      TurnOffConnector(*conn);
+    }
+    auto connected = conn->IsConnected() && !is_held_back;
     auto attached = attached_pipelines_.count(conn) != 0;
 
     if (connected != attached) {
@@ -180,7 +254,6 @@ void ResourceManager::UpdateFrontendDisplays() {
       }
     }
   }
-  frontend_interface_->FinalizeDisplayBinding();
 }
 
 void ResourceManager::DetachStalePipelines(

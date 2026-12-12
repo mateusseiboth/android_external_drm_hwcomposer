@@ -88,6 +88,12 @@ class ResourceManager {
   void DetachStalePipelines(
       const std::vector<std::unique_ptr<DrmConnector>> &stale_connectors);
   void DetachAllFrontendDisplays();
+  void SyncConnectors(const std::vector<DrmConnector *> &ordered_connectors);
+  bool UpdateInternalHeldBack(
+      const std::vector<DrmConnector *> &ordered_connectors);
+  static bool HasUsableExternal(
+      const std::vector<DrmConnector *> &ordered_connectors);
+  static void TurnOffConnector(DrmConnector &conn);
 
   std::vector<std::unique_ptr<DrmDevice>> drms_;
   std::set<std::string> displays_;
@@ -97,6 +103,12 @@ class ResourceManager {
   CtmHandling ctm_handling_{};
   bool color_pipeline_enabled_{};
   bool force_p3_support_{};
+  // "Use only the external display" (#283), read when the manager starts.
+  bool external_only_{};
+  // The built-in panel stays unattached: decided with the first look at the
+  // connectors (a monitor is connected), kept until the last monitor goes.
+  bool internal_held_back_{};
+  bool internal_hold_decided_{};
 
   std::shared_ptr<UEventListener> uevent_listener_;
 

@@ -116,6 +116,14 @@ auto Properties::InternalDisplayNames() -> std::string {
   return {buf};
 }
 
+/**
+ * Settings > Display > Use only the external display (#283): with a monitor
+ * connected, the built-in panel stays off.
+ */
+auto Properties::UseExternalDisplayOnly() -> bool {
+  return (property_get_bool("persist.sys.pc.display.external_only", 0) != 0);
+}
+
 auto Properties::UseOverlayPlanes() -> bool {
   return (property_get_bool("ro.vendor.hwc.use_overlay_planes", 1) != 0);
 }
