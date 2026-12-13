@@ -124,6 +124,20 @@ auto Properties::UseExternalDisplayOnly() -> bool {
   return (property_get_bool("persist.sys.pc.display.external_only", 0) != 0);
 }
 
+/**
+ * Tells the system whether the primary display (the first one SurfaceFlinger
+ * gets, always reported as internal) is a monitor or the PC's own panel. Read
+ * by Settings and the window manager, which cannot tell it from the type.
+ */
+void Properties::SetPrimaryDisplayIsMonitor(bool is_monitor) {
+#ifdef ANDROID
+  android::base::SetProperty("vendor.pc.display.primary_is_monitor",
+                             is_monitor ? "1" : "0");
+#else
+  (void)is_monitor;
+#endif
+}
+
 auto Properties::UseOverlayPlanes() -> bool {
   return (property_get_bool("ro.vendor.hwc.use_overlay_planes", 1) != 0);
 }

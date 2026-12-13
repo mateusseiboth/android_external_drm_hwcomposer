@@ -21,8 +21,10 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <sstream>
+#include <thread>
 
 #include "backend/BackendManager.h"
 #include "bufferinfo/BufferInfoGetter.h"
@@ -144,13 +146,35 @@ auto ResourceManager::GetTimeMonotonicNs() -> int64_t {
   return (int64_t(ts.tv_sec) * kNsInSec) + int64_t(ts.tv_nsec);
 }
 
+/* Asks the kernel again: a connector's modes are only read by SyncConnectors,
+ * which runs after the decision, so the cached ones are still empty on the
+ * first look and a monitor connected at boot would never count (#283). */
 bool ResourceManager::HasUsableExternal(
     const std::vector<DrmConnector *> &ordered_connectors) {
   return std::any_of(ordered_connectors.begin(), ordered_connectors.end(),
                      [](DrmConnector *conn) {
-                       return conn->IsExternal() && conn->IsConnected() &&
-                              !conn->GetModes().empty();
+                       if (!conn->IsExternal()) {
+                         return false;
+                       }
+                       conn->UpdateModes();
+                       return conn->IsConnected() && !conn->GetModes().empty();
                      });
+}
+
+/* A monitor on USB-C or a dock can show up a moment after the service starts:
+ * wait a little for it before giving the primary slot to the panel for good,
+ * since SurfaceFlinger cannot change its primary display later. */
+bool ResourceManager::WaitForUsableExternal(
+    const std::vector<DrmConnector *> &ordered_connectors) {
+  constexpr int kAttempts = 12;
+  constexpr auto kStep = std::chrono::milliseconds(250);
+  for (int i = 0; i < kAttempts; i++) {
+    if (HasUsableExternal(ordered_connectors)) {
+      return true;
+    }
+    std::this_thread::sleep_for(kStep);
+  }
+  return HasUsableExternal(ordered_connectors);
 }
 
 /* "Use only the external display" (#283). The built-in panel is not given to
@@ -167,7 +191,7 @@ bool ResourceManager::UpdateInternalHeldBack(
   }
   if (!internal_hold_decided_) {
     internal_hold_decided_ = true;
-    internal_held_back_ = HasUsableExternal(ordered_connectors);
+    internal_held_back_ = WaitForUsableExternal(ordered_connectors);
     ALOGI("Use only the external display: built-in panel %s",
           internal_held_back_ ? "held back" : "kept, no monitor connected");
   } else if (internal_held_back_ && !HasUsableExternal(ordered_connectors)) {
@@ -205,7 +229,28 @@ void ResourceManager::UpdateFrontendDisplays() {
     internal_held_back_ = false;
     SyncConnectors(ordered_connectors);
   }
+  PublishPrimaryKind(ordered_connectors);
   frontend_interface_->FinalizeDisplayBinding();
+}
+
+/* The primary display is the first one bound and never changes while the
+ * service runs. Tell the system if it is a monitor (a desktop PC, or a panel
+ * held back by "Use only the external display") or the PC's own panel. */
+void ResourceManager::PublishPrimaryKind(
+    const std::vector<DrmConnector *> &ordered_connectors) {
+  if (primary_kind_published_) {
+    return;
+  }
+  const auto primary = std::find_if(ordered_connectors.begin(),
+                                    ordered_connectors.end(),
+                                    [this](DrmConnector *conn) {
+                                      return attached_pipelines_.count(conn) != 0;
+                                    });
+  if (primary == ordered_connectors.end()) {
+    return;
+  }
+  primary_kind_published_ = true;
+  Properties::SetPrimaryDisplayIsMonitor((*primary)->IsExternal());
 }
 
 void ResourceManager::SyncConnectors(
