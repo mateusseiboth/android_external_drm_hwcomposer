@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cinttypes>
 #include <cstdint>
 #include <sstream>
@@ -244,6 +245,9 @@ HwcDisplay::ConfigError HwcDisplay::SetConfig(ConfigId config) {
   configs_.active_config_id = config;
   staged_mode_config_id_.reset();
   vsync_worker_->SetVsyncPeriodNs(new_config->mode.GetVSyncPeriodNs());
+  if (client_target_copier_) {
+    client_target_copier_->Flush();
+  }
   // set new vsync period
   return ConfigError::kNone;
 }
@@ -1346,9 +1350,13 @@ ClientTargetCopier::Result HwcDisplay::PresentClientTarget(
     }
     const auto *plane = joining.plane->Get();
     const bool active = GetPipe().atomic_commit_sink->IsActive();
+    const auto *config = GetCurrentConfig();
+    const std::chrono::nanoseconds frame_period(
+        config != nullptr ? config->mode.GetVSyncPeriodNs() : 0);
     return client_target_copier_->Present(joining.layer, a_args,
                                           plane->GetId(),
-                                          plane->GetFbPropertyId(), active);
+                                          plane->GetFbPropertyId(), active,
+                                          frame_period);
   }
   return ClientTargetCopier::Result::kCommit;
 }

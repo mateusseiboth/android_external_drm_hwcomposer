@@ -57,7 +57,7 @@ constexpr const char *kMesaEgl = "/vendor/lib/egl/libEGL_mesa.so";
 constexpr uint32_t kDestinationFormat = DRM_FORMAT_XRGB8888;
 constexpr int kMaxDevices = 16;
 /* Client targets the GPU keeps imported: a swapchain is three to five. */
-constexpr size_t kMaxSources = 8;
+constexpr size_t kMaxSources = 5;
 
 using GetProcAddressFn = void *(*)(const char *);
 using EglImageTargetTextureFn = void (*)(GLenum, void *);
@@ -117,6 +117,10 @@ class EglBlitter : public ClientTargetBlitter {
   auto GetDestinationFormat(const BufferInfo & /*src*/) const
       -> uint32_t override {
     return kDestinationFormat;
+  }
+
+  void Flush() override {
+    DestroySources();
   }
 
   auto Init(int drm_fd) -> bool {

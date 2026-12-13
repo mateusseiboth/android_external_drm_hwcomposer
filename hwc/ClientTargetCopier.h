@@ -51,8 +51,9 @@ struct AtomicCommitArgs;
  * The composer's present call hands the newest client target over and returns:
  * it never waits for the GPU or the flip. It does wait, for a copy still
  * reading the client target before, so the renderer is not handed that buffer
- * back while it is read (at most 100 ms; after that a frame that arrives
- * while another is copied replaces the one waiting). A buffer is never written while it may be on
+ * back while it is read, for no longer than one frame of the display (after
+ * that a frame that arrives while another is copied replaces the one
+ * waiting). A buffer is never written while it may be on
  * screen, and a frame that fails to copy leaves the previous one shown.
  *
  * The thread copies with the display's GPU (EGL) when it can, else with the
@@ -82,8 +83,12 @@ class ClientTargetCopier {
    * it and flips the plane |plane_id| (its FB_ID is |fb_property_id|) to the
    * copy. Returns at once. |display_active| says whether the display is on. */
   auto Present(LayerData &layer, const AtomicCommitArgs &args,
-               uint32_t plane_id, uint32_t fb_property_id, bool display_active)
-      -> Result;
+               uint32_t plane_id, uint32_t fb_property_id, bool display_active,
+               std::chrono::nanoseconds frame_period) -> Result;
+
+  /* The display changed mode: the thread lets go of the client targets it
+   * kept. */
+  void Flush();
 
   /* A framebuffer of the display's device with the size of |bi|, the copy
    * shown latest, for the client layer to be planned onto the display's plane
@@ -182,6 +187,8 @@ class ClientTargetCopier {
   std::optional<Frame> pending_;
   /* The thread holds a client target, from taking it to the end of its copy. */
   bool copying_ = false;
+  /* The thread has to let the blitter go of its client targets. */
+  bool flush_ = false;
   uint64_t dropped_ = 0;
 
   uint32_t plane_id_ = 0;
