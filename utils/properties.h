@@ -31,6 +31,7 @@ class Properties {
   static auto IsPresentFenceNotReliable() -> bool;
   static auto InternalDisplayNames() -> std::string;
   static auto UseExternalDisplayOnly() -> bool;
+  static void SetPrimaryDisplayIsMonitor(bool is_monitor);
   static auto UseOverlayPlanes() -> bool;
   static auto ScaleWithGpu() -> bool;
   static auto EnableVirtualDisplay() -> bool;

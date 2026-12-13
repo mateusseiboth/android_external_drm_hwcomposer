@@ -93,6 +93,10 @@ class ResourceManager {
       const std::vector<DrmConnector *> &ordered_connectors);
   static bool HasUsableExternal(
       const std::vector<DrmConnector *> &ordered_connectors);
+  static bool WaitForUsableExternal(
+      const std::vector<DrmConnector *> &ordered_connectors);
+  void PublishPrimaryKind(
+      const std::vector<DrmConnector *> &ordered_connectors);
   static void TurnOffConnector(DrmConnector &conn);
 
   std::vector<std::unique_ptr<DrmDevice>> drms_;
@@ -109,6 +113,7 @@ class ResourceManager {
   // connectors (a monitor is connected), kept until the last monitor goes.
   bool internal_held_back_{};
   bool internal_hold_decided_{};
+  bool primary_kind_published_{};
 
   std::shared_ptr<UEventListener> uevent_listener_;
 
