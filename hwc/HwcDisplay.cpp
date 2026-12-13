@@ -20,10 +20,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cinttypes>
 #include <cstdint>
 #include <sstream>
+#include <sync/sync.h>
 
 #include <ui/ColorSpace.h>
 #include <ui/GraphicTypes.h>
@@ -477,7 +477,10 @@ auto HwcDisplay::PresentStagedComposition(
     return true;
   }
 
-  vsync_worker_->AddLastPresentFence(out_present_fence);
+  /* The fence of a display that shows copies is a release, not a vsync. */
+  if (!client_target_copier_) {
+    vsync_worker_->AddLastPresentFence(out_present_fence);
+  }
 
   for (auto &l : layers_) {
     if (l.second.GetPriorBufferScanOutFlag()) {
@@ -1265,6 +1268,19 @@ HwcDisplay::CreateLayerToPlaneJoiningPlan(
   return composition;
 }
 
+namespace {
+auto MergeFences(const SharedFd &first, const SharedFd &second) -> SharedFd {
+  if (!first || *first < 0) {
+    return second;
+  }
+  if (!second || *second < 0) {
+    return first;
+  }
+  const int merged = sync_merge("drmhwc-present+release", *first, *second);
+  return merged < 0 ? first : MakeSharedFd(merged);
+}
+}  // namespace
+
 bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
   ATRACE_CALL();
 
@@ -1307,18 +1323,22 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
     return false;
   }
 
+  /* What the client target before this one is released with: the copy of it
+   * has been submitted, and the renderer waits for it before drawing into it
+   * again. */
+  SharedFd release_fence;
   auto copy_result = ClientTargetCopier::Result::kCommit;
   if (client_target_copier_) {
-    copy_result = PresentClientTarget(*a_args);
+    copy_result = PresentClientTarget(*a_args, release_fence);
     if (copy_result == ClientTargetCopier::Result::kFailed) {
       return false;
     }
   }
 
-  /* The copy thread shows the frame: no present fence to wait for, and the
-   * commit and its vsync pacing are not needed. The display of the panel
-   * never waits for this one. */
+  /* The copy thread shows the frame: the commit and its vsync pacing are not
+   * needed, and the only fence is the release of the client target before. */
   if (copy_result == ClientTargetCopier::Result::kFlip) {
+    out_present_fence = release_fence;
     return true;
   }
 
@@ -1333,13 +1353,13 @@ bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
   if (client_target_copier_) {
     client_target_copier_->NoteCommitted(*a_args);
   }
-  out_present_fence = result->present_fence;
+  out_present_fence = MergeFences(result->present_fence, release_fence);
   ApplyCommitChanges(*a_args, *result);
   return true;
 }
 
 ClientTargetCopier::Result HwcDisplay::PresentClientTarget(
-    AtomicCommitArgs &a_args) {
+    AtomicCommitArgs &a_args, SharedFd &release_fence) {
   const auto &client_fb = client_layer_.GetLayerData().fb;
   if (!a_args.composition || !client_fb) {
     return ClientTargetCopier::Result::kCommit;
@@ -1350,13 +1370,10 @@ ClientTargetCopier::Result HwcDisplay::PresentClientTarget(
     }
     const auto *plane = joining.plane->Get();
     const bool active = GetPipe().atomic_commit_sink->IsActive();
-    const auto *config = GetCurrentConfig();
-    const std::chrono::nanoseconds frame_period(
-        config != nullptr ? config->mode.GetVSyncPeriodNs() : 0);
     return client_target_copier_->Present(joining.layer, a_args,
                                           plane->GetId(),
                                           plane->GetFbPropertyId(), active,
-                                          frame_period);
+                                          release_fence);
   }
   return ClientTargetCopier::Result::kCommit;
 }
