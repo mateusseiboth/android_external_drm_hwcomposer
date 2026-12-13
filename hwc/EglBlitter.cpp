@@ -20,10 +20,13 @@
 #include <GLES2/gl2ext.h>
 #include <dlfcn.h>
 #include <drm_fourcc.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <xf86drm.h>
 
 #include <array>
 #include <cstring>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -53,6 +56,8 @@ constexpr const char *kMesaEgl = "/vendor/lib/egl/libEGL_mesa.so";
 
 constexpr uint32_t kDestinationFormat = DRM_FORMAT_XRGB8888;
 constexpr int kMaxDevices = 16;
+/* Client targets the GPU keeps imported: a swapchain is three to five. */
+constexpr size_t kMaxSources = 8;
 
 using GetProcAddressFn = void *(*)(const char *);
 using EglImageTargetTextureFn = void (*)(GLenum, void *);
@@ -97,9 +102,7 @@ class EglBlitter : public ClientTargetBlitter {
     if (program_ != 0) {
       gl_delete_program_(program_);
     }
-    if (source_texture_ != 0) {
-      gl_delete_textures_(1, &source_texture_);
-    }
+    DestroySources();
     egl_make_current_(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (context_ != EGL_NO_CONTEXT) {
       egl_destroy_context_(display_, context_);
@@ -137,20 +140,18 @@ class EglBlitter : public ClientTargetBlitter {
     if (slot == nullptr) {
       return false;
     }
-    EGLImageKHR image = ImportSource(src);
-    if (image == EGL_NO_IMAGE_KHR) {
+    Source *source = GetSource(src);
+    if (source == nullptr) {
       return false;
     }
 
-    gl_bind_texture_(GL_TEXTURE_2D, source_texture_);
-    gl_image_target_texture_(GL_TEXTURE_2D, image);
+    gl_bind_texture_(GL_TEXTURE_2D, source->texture);
     gl_bind_framebuffer_(GL_FRAMEBUFFER, slot->fbo);
     gl_viewport_(0, 0, GLsizei(dst.bi.width), GLsizei(dst.bi.height));
     gl_use_program_(program_);
     gl_draw_arrays_(GL_TRIANGLE_STRIP, 0, 4);
     /* The commit follows: the pixels must be there by now. */
     gl_finish_();
-    egl_destroy_image_(display_, image);
 
     const GLenum error = gl_get_error_();
     ALOGE_IF(error != GL_NO_ERROR, "EGL copy: GL error 0x%x", error);
@@ -164,6 +165,25 @@ class EglBlitter : public ClientTargetBlitter {
     EGLImageKHR image{EGL_NO_IMAGE_KHR};
     GLuint texture{};
     GLuint fbo{};
+  };
+
+  /* A client target the GPU has imported. The renderer cycles through a few
+   * buffers, so each one is imported once and kept: importing makes the
+   * driver build and tear down the buffer's mapping in its own memory, which
+   * costs more than the copy itself when done for every frame. |fd| is a
+   * duplicate of the buffer's dma-buf, which keeps |inode| from being
+   * reused while the entry lives. */
+  struct Source {
+    ino_t inode{};
+    uint32_t width{};
+    uint32_t height{};
+    uint32_t format{};
+    uint32_t pitch{};
+    uint32_t offset{};
+    uint64_t modifier{};
+    int fd{-1};
+    EGLImageKHR image{EGL_NO_IMAGE_KHR};
+    GLuint texture{};
   };
 
   template <typename Fn>
@@ -335,17 +355,57 @@ class EglBlitter : public ClientTargetBlitter {
     gl_use_program_(program_);
     gl_vertex_attrib_pointer_(0, 2, GL_FLOAT, GL_FALSE, 0, kQuad.data());
     gl_enable_vertex_attrib_array_(0);
-    gl_gen_textures_(1, &source_texture_);
-    gl_bind_texture_(GL_TEXTURE_2D, source_texture_);
-    gl_tex_parameteri_(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    gl_tex_parameteri_(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    gl_tex_parameteri_(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    gl_tex_parameteri_(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     return true;
   }
 
-  auto ImportSource(const BufferInfo &src) -> EGLImageKHR {
-    const uint64_t modifier = src.modifiers[0];
+  auto GetSource(const BufferInfo &src) -> Source * {
+    struct stat st {};
+    if (fstat(src.prime_fds[0], &st) != 0) {
+      ALOGE("EGL copy: cannot identify the client target");
+      return nullptr;
+    }
+    for (auto it = sources_.begin(); it != sources_.end(); ++it) {
+      if (IsSameSource(*it, st.st_ino, src)) {
+        sources_.splice(sources_.begin(), sources_, it);
+        return &sources_.front();
+      }
+    }
+    auto source = CreateSource(st.st_ino, src);
+    if (!source) {
+      return nullptr;
+    }
+    sources_.push_front(*source);
+    while (sources_.size() > kMaxSources) {
+      DestroySource(sources_.back());
+      sources_.pop_back();
+    }
+    return &sources_.front();
+  }
+
+  static auto IsSameSource(const Source &source, ino_t inode,
+                           const BufferInfo &src) -> bool {
+    return source.inode == inode && source.width == src.width &&
+           source.height == src.height && source.format == src.format &&
+           source.pitch == src.pitches[0] && source.offset == src.offsets[0] &&
+           source.modifier == src.modifiers[0];
+  }
+
+  auto CreateSource(ino_t inode, const BufferInfo &src)
+      -> std::optional<Source> {
+    Source source{
+        .inode = inode,
+        .width = src.width,
+        .height = src.height,
+        .format = src.format,
+        .pitch = src.pitches[0],
+        .offset = src.offsets[0],
+        .modifier = src.modifiers[0],
+        .fd = dup(src.prime_fds[0]),
+    };
+    if (source.fd < 0) {
+      ALOGE("EGL copy: cannot keep the client target");
+      return std::nullopt;
+    }
     const std::array<EGLint, 17> attribs = {
         EGL_WIDTH,
         EGLint(src.width),
@@ -354,24 +414,47 @@ class EglBlitter : public ClientTargetBlitter {
         EGL_LINUX_DRM_FOURCC_EXT,
         EGLint(src.format),
         EGL_DMA_BUF_PLANE0_FD_EXT,
-        src.prime_fds[0],
+        source.fd,
         EGL_DMA_BUF_PLANE0_OFFSET_EXT,
         EGLint(src.offsets[0]),
         EGL_DMA_BUF_PLANE0_PITCH_EXT,
         EGLint(src.pitches[0]),
         EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
-        EGLint(modifier & 0xffffffffU),
+        EGLint(source.modifier & 0xffffffffU),
         EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
-        EGLint(modifier >> 32U),
+        EGLint(source.modifier >> 32U),
         EGL_NONE,
     };
-    EGLImageKHR image = egl_create_image_(display_, EGL_NO_CONTEXT,
-                                          EGL_LINUX_DMA_BUF_EXT, nullptr,
-                                          attribs.data());
-    ALOGE_IF(image == EGL_NO_IMAGE_KHR,
-             "EGL copy: cannot import the client target (0x%x)",
-             egl_get_error_());
-    return image;
+    source.image = egl_create_image_(display_, EGL_NO_CONTEXT,
+                                     EGL_LINUX_DMA_BUF_EXT, nullptr,
+                                     attribs.data());
+    if (source.image == EGL_NO_IMAGE_KHR) {
+      ALOGE("EGL copy: cannot import the client target (0x%x)",
+            egl_get_error_());
+      close(source.fd);
+      return std::nullopt;
+    }
+    gl_gen_textures_(1, &source.texture);
+    gl_bind_texture_(GL_TEXTURE_2D, source.texture);
+    gl_tex_parameteri_(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl_tex_parameteri_(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    gl_tex_parameteri_(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl_tex_parameteri_(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl_image_target_texture_(GL_TEXTURE_2D, source.image);
+    return source;
+  }
+
+  void DestroySource(Source &source) {
+    gl_delete_textures_(1, &source.texture);
+    egl_destroy_image_(display_, source.image);
+    close(source.fd);
+  }
+
+  void DestroySources() {
+    for (auto &source : sources_) {
+      DestroySource(source);
+    }
+    sources_.clear();
   }
 
   auto GetSlot(const ScanoutBuffer &dst) -> Slot * {
@@ -463,7 +546,8 @@ class EglBlitter : public ClientTargetBlitter {
   EGLDisplay display_ = EGL_NO_DISPLAY;
   EGLContext context_ = EGL_NO_CONTEXT;
   GLuint program_ = 0;
-  GLuint source_texture_ = 0;
+  /* The most recently used first. */
+  std::list<Source> sources_;
   uint64_t pool_id_ = 0;
   std::map<const ScanoutBuffer *, Slot> slots_;
 
