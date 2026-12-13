@@ -48,13 +48,18 @@ struct AtomicCommitArgs;
  * each client target into one of a pool of scanout buffers of the display's
  * device and flips the display's plane to it.
  *
- * The composer's present call hands the newest client target over and returns:
- * it never waits for the GPU or the flip. It does wait, for a copy still
- * reading the client target before, so the renderer is not handed that buffer
- * back while it is read, for no longer than one frame of the display (after
- * that a frame that arrives while another is copied replaces the one
- * waiting). A buffer is never written while it may be on
- * screen, and a frame that fails to copy leaves the previous one shown.
+ * The composer's present call hands the newest client target over and
+ * returns: it never waits for the GPU, the copy or the flip. A frame that
+ * arrives while another is copied replaces the one waiting. A buffer is never
+ * written while it may be on screen, and a frame that fails to copy leaves the
+ * previous one shown.
+ *
+ * The renderer gets a client target back once the next one is presented, and
+ * the copy still reads it. So the present call returns the release fence of
+ * the client target before: the fences of its dma-buf, taken as soon as the
+ * copy was submitted to the GPU, which include the GPU's read of it. The
+ * renderer waits for it before drawing into that buffer again. The call waits
+ * for the copy to be submitted (never for it to be done) to have it.
  *
  * The thread copies with the display's GPU (EGL) when it can, else with the
  * CPU. Every other layer of the display goes to client composition. */
@@ -82,9 +87,11 @@ class ClientTargetCopier {
   /* Hands |layer|'s buffer and acquire fence over to the thread, which copies
    * it and flips the plane |plane_id| (its FB_ID is |fb_property_id|) to the
    * copy. Returns at once. |display_active| says whether the display is on. */
+  /* |release_fence| gets the fence the client target before this one is
+   * released with, or none when it is free already. */
   auto Present(LayerData &layer, const AtomicCommitArgs &args,
                uint32_t plane_id, uint32_t fb_property_id, bool display_active,
-               std::chrono::nanoseconds frame_period) -> Result;
+               SharedFd &release_fence) -> Result;
 
   /* The display changed mode: the thread lets go of the client targets it
    * kept. */
@@ -125,10 +132,18 @@ class ClientTargetCopier {
     auto operator==(const Extras &other) const -> bool;
   };
 
+  /* When the copy of a frame has been submitted (or will never be): the
+   * fence the client target is released with. */
+  struct Release {
+    bool done = false;
+    SharedFd fence;
+  };
+
   struct Frame {
     BufferInfo bi{};
     SharedFd acquire_fence;
     std::shared_ptr<Pool> pool;
+    std::shared_ptr<Release> release;
   };
 
   /* Five: the one shown, the one flipped to and not yet shown, the latest
@@ -142,6 +157,12 @@ class ClientTargetCopier {
   void RunThread();
   auto IsWorkPending() const -> bool;
   void CopyFrame(Frame &frame);
+  /* The frame's client target is not read by the copy any more, or at all.
+   * Only the first call of a frame counts. */
+  void FinishRelease(const Frame &frame, SharedFd fence);
+  static void MarkReleased(const std::shared_ptr<Release> &release,
+                           SharedFd fence);
+  auto TakeRelease(std::unique_lock<std::mutex> &lock) -> SharedFd;
   auto WaitAcquireFence(const Frame &frame) -> bool;
   auto TakeFreeBuffer(const Pool &pool) -> size_t;
   void FlipLatest();
@@ -160,8 +181,8 @@ class ClientTargetCopier {
   std::mutex mutex_;
   std::condition_variable wake_;
   std::condition_variable ready_;
-  /* The thread is done reading the client target it took. */
-  std::condition_variable idle_;
+  /* A frame's copy was submitted, or skipped. */
+  std::condition_variable released_;
   std::thread thread_;
   bool stop_ = false;
 
@@ -185,8 +206,8 @@ class ClientTargetCopier {
   bool flip_due_ = false;
 
   std::optional<Frame> pending_;
-  /* The thread holds a client target, from taking it to the end of its copy. */
-  bool copying_ = false;
+  /* The release of the frame presented last. */
+  std::shared_ptr<Release> last_release_;
   /* The thread has to let the blitter go of its client targets. */
   bool flush_ = false;
   uint64_t dropped_ = 0;

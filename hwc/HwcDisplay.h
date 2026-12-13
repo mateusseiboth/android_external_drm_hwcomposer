@@ -334,7 +334,8 @@ class HwcDisplay : public ICompositorDisplay {
   // Hands the client target of |a_args| over to the copy thread of a display
   // on another GPU (client_target_copier_), which flips the plane to the copy.
   // The result says whether the frame still needs a commit of its own.
-  ClientTargetCopier::Result PresentClientTarget(AtomicCommitArgs &a_args);
+  ClientTargetCopier::Result PresentClientTarget(AtomicCommitArgs &a_args,
+                                                  SharedFd &release_fence);
 
   // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
   // This should be called after a successful commit.

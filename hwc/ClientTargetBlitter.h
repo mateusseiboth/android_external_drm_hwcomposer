@@ -17,9 +17,11 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "bufferinfo/BufferInfo.h"
+#include "utils/fd.h"
 
 namespace android::drm_hwcomposer {
 
@@ -56,10 +58,16 @@ class ClientTargetBlitter {
   virtual auto GetDestinationFormat(const BufferInfo &src) const
       -> uint32_t = 0;
 
+  /* Called once the copy is submitted to the GPU, before it is done, with the
+   * fence of every use of |src| so far (the GPU's read of it included), or
+   * none when the copy has no such fence: whoever draws into |src| next has to
+   * wait for it. */
+  using SubmittedFn = std::function<void(SharedFd)>;
+
   /* Copies |src|, rendered by now, into |dst|; false leaves |dst| unfinished
-   * and not to be shown. */
-  virtual auto Blit(const BufferInfo &src, const ScanoutBuffer &dst)
-      -> bool = 0;
+   * and not to be shown. Returns once the pixels are there. */
+  virtual auto Blit(const BufferInfo &src, const ScanoutBuffer &dst,
+                    const SubmittedFn &on_submitted) -> bool = 0;
 
   /* Lets go of every client target the blitter kept, so none stays alive
    * after the renderer freed it. */

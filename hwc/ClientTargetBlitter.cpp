@@ -77,7 +77,8 @@ class CpuBlitter : public ClientTargetBlitter {
     return IsEightBitRgb(src.format) ? DRM_FORMAT_XRGB8888 : src.format;
   }
 
-  auto Blit(const BufferInfo &src, const ScanoutBuffer &dst) -> bool override {
+  auto Blit(const BufferInfo &src, const ScanoutBuffer &dst,
+            const SubmittedFn & /*on_submitted*/) -> bool override {
     const int src_fd = src.prime_fds[0];
     const size_t src_size = size_t(src.offsets[0]) +
                             (size_t(src.pitches[0]) * src.height);

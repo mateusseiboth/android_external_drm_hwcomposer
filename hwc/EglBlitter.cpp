@@ -20,11 +20,15 @@
 #include <GLES2/gl2ext.h>
 #include <dlfcn.h>
 #include <drm_fourcc.h>
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <xf86drm.h>
 
 #include <array>
+#include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <list>
 #include <map>
@@ -138,7 +142,8 @@ class EglBlitter : public ClientTargetBlitter {
     return true;
   }
 
-  auto Blit(const BufferInfo &src, const ScanoutBuffer &dst) -> bool override {
+  auto Blit(const BufferInfo &src, const ScanoutBuffer &dst,
+            const SubmittedFn &on_submitted) -> bool override {
     ForgetOtherPools(dst.pool_id);
     Slot *slot = GetSlot(dst);
     if (slot == nullptr) {
@@ -154,6 +159,11 @@ class EglBlitter : public ClientTargetBlitter {
     gl_viewport_(0, 0, GLsizei(dst.bi.width), GLsizei(dst.bi.height));
     gl_use_program_(program_);
     gl_draw_arrays_(GL_TRIANGLE_STRIP, 0, 4);
+    /* The driver's submit puts the read of the client target among the
+     * fences of its dma-buf, which is what the renderer has to wait for before
+     * it draws into the buffer again. */
+    gl_flush_();
+    on_submitted(ExportFence(src));
     /* The commit follows: the pixels must be there by now. */
     gl_finish_();
 
@@ -189,6 +199,24 @@ class EglBlitter : public ClientTargetBlitter {
     EGLImageKHR image{EGL_NO_IMAGE_KHR};
     GLuint texture{};
   };
+
+  /* The fences of |src| (its dma-buf's reservation), the read of the copy
+   * just submitted among them. */
+  static auto ExportFence(const BufferInfo &src) -> SharedFd {
+    struct dma_buf_export_sync_file arg {
+      .flags = DMA_BUF_SYNC_WRITE, .fd = -1,
+    };
+    if (ioctl(src.prime_fds[0], DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &arg) != 0) {
+      static std::atomic<uint32_t> failures;
+      const uint32_t count = ++failures;
+      ALOGW_IF(IsLogDue(count),
+               "EGL copy: no fence of the client target (%s), it is released "
+               "without one (%u times)",
+               strerror(errno), count);
+      return {};
+    }
+    return MakeSharedFd(arg.fd);
+  }
 
   template <typename Fn>
   auto Load(Fn &fn, const char *name) -> bool {
@@ -318,6 +346,7 @@ class EglBlitter : public ClientTargetBlitter {
            Load(gl_vertex_attrib_pointer_, "glVertexAttribPointer") &&
            Load(gl_enable_vertex_attrib_array_, "glEnableVertexAttribArray") &&
            Load(gl_draw_arrays_, "glDrawArrays") &&
+           Load(gl_flush_, "glFlush") &&
            Load(gl_finish_, "glFinish") &&
            Load(gl_image_target_texture_, "glEGLImageTargetTexture2DOES");
   }
@@ -603,6 +632,7 @@ class EglBlitter : public ClientTargetBlitter {
                                     const void *) = nullptr;
   void (*gl_enable_vertex_attrib_array_)(GLuint) = nullptr;
   void (*gl_draw_arrays_)(GLenum, GLint, GLsizei) = nullptr;
+  void (*gl_flush_)() = nullptr;
   void (*gl_finish_)() = nullptr;
   EglImageTargetTextureFn gl_image_target_texture_ = nullptr;
 };

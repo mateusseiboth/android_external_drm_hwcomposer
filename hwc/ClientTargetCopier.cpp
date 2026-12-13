@@ -46,11 +46,9 @@ namespace {
 constexpr uint32_t kBytesPerPixel = 4;
 constexpr int kFenceTimeoutMs = 1000;
 constexpr auto kReadyTimeout = std::chrono::seconds(3);
-/* Longest a frame waits for the copy before it: one frame of the display,
- * kept within these. Present runs on the thread that presents every display,
- * so the wait is never longer than a frame. */
-constexpr auto kPaceMin = std::chrono::milliseconds(4);
-constexpr auto kPaceMax = std::chrono::milliseconds(17);
+/* Longest Present waits for the copy of the frame before to be submitted
+ * (not done): it runs on the thread that presents every display. */
+constexpr auto kSubmitTimeout = std::chrono::milliseconds(20);
 constexpr auto kStatsPeriod = std::chrono::seconds(2);
 constexpr auto kFlipRetry = std::chrono::milliseconds(1);
 constexpr int kFlipRetries = 200;
@@ -158,8 +156,7 @@ auto ClientTargetCopier::GetFb(const BufferInfo &bi)
 
 auto ClientTargetCopier::Present(LayerData &layer, const AtomicCommitArgs &args,
                                  uint32_t plane_id, uint32_t fb_property_id,
-                                 bool display_active,
-                                 std::chrono::nanoseconds frame_period)
+                                 bool display_active, SharedFd &release_fence)
     -> Result {
   if (!layer.bi) {
     static std::atomic<uint32_t> no_bi;
@@ -202,20 +199,17 @@ auto ClientTargetCopier::Present(LayerData &layer, const AtomicCommitArgs &args,
     }
   }
 
-  /* The renderer gets a client target back once the next one is presented,
-   * and the thread reads it until its copy is done. Presenting only after
-   * the copy before has finished keeps the renderer from drawing into a
-   * buffer still being read (a torn frame, and a copy that waits for that
-   * drawing), and from drawing frames that would only be replaced. */
-  idle_.wait_for(lock, std::clamp<std::chrono::nanoseconds>(
-                           frame_period, kPaceMin, kPaceMax),
-                 [this]() { return !copying_ && !pending_.has_value(); });
+  release_fence = TakeRelease(lock);
   if (pending_) {
+    MarkReleased(pending_->release, {});
     dropped_++;
   }
+  auto release = std::make_shared<Release>();
+  last_release_ = release;
   pending_ = Frame{.bi = bi,
                    .acquire_fence = layer.acquire_fence,
-                   .pool = pool};
+                   .pool = pool,
+                   .release = release};
   layer.acquire_fence = {};
   wake_.notify_one();
 
@@ -233,6 +227,38 @@ auto ClientTargetCopier::Present(LayerData &layer, const AtomicCommitArgs &args,
   presented_ = published_;
   layer.fb = pool->buffers[published_].fb;
   return Result::kCommit;
+}
+
+void ClientTargetCopier::MarkReleased(
+    const std::shared_ptr<Release> &release, SharedFd fence) {
+  if (!release || release->done) {
+    return;
+  }
+  release->done = true;
+  release->fence = std::move(fence);
+}
+
+void ClientTargetCopier::FinishRelease(const Frame &frame, SharedFd fence) {
+  {
+    const std::lock_guard lock(mutex_);
+    MarkReleased(frame.release, std::move(fence));
+  }
+  released_.notify_all();
+}
+
+auto ClientTargetCopier::TakeRelease(std::unique_lock<std::mutex> &lock)
+    -> SharedFd {
+  auto last = std::move(last_release_);
+  last_release_.reset();
+  if (!last) {
+    return {};
+  }
+  released_.wait_for(lock, kSubmitTimeout, [&last]() { return last->done; });
+  ALOGW_IF(!last->done,
+           "The copy of the frame before was not submitted in %d ms: its "
+           "client target is released without a fence",
+           int(kSubmitTimeout.count()));
+  return last->fence;
 }
 
 void ClientTargetCopier::Flush() {
@@ -295,7 +321,6 @@ void ClientTargetCopier::RunThread() {
     }
     std::optional<Frame> frame = std::move(pending_);
     pending_.reset();
-    copying_ = frame.has_value();
     const bool flush = std::exchange(flush_, false);
     lock.unlock();
     if (flush) {
@@ -303,12 +328,8 @@ void ClientTargetCopier::RunThread() {
     }
     if (frame) {
       CopyFrame(*frame);
-      /* The client target is not read any more: the next frame may come. */
-      {
-        const std::lock_guard done(mutex_);
-        copying_ = false;
-      }
-      idle_.notify_all();
+      /* Whatever way the copy ended, the client target is free of it. */
+      FinishRelease(*frame, {});
     }
     FlipLatest();
     lock.lock();
@@ -360,7 +381,10 @@ void ClientTargetCopier::CopyFrame(Frame &frame) {
 
   const auto started = std::chrono::steady_clock::now();
   const ScanoutBuffer &target = frame.pool->buffers[index];
-  if (!blitter_->Blit(frame.bi, target)) {
+  const auto submitted = [this, &frame](SharedFd fence) {
+    FinishRelease(frame, std::move(fence));
+  };
+  if (!blitter_->Blit(frame.bi, target, submitted)) {
     failures_++;
     failures_in_a_row_++;
     ALOGE_IF(IsLogDue(uint32_t(failures_)),
@@ -521,6 +545,9 @@ auto ClientTargetCopier::CreatePool(const BufferInfo &bi)
   shown_ = {kNone, kNone};
   flip_due_ = false;
   on_screen_ = false;
+  if (pending_) {
+    MarkReleased(pending_->release, {});
+  }
   pending_.reset();
   return pool;
 }
