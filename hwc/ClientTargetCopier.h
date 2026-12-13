@@ -48,10 +48,11 @@ struct AtomicCommitArgs;
  * each client target into one of a pool of scanout buffers of the display's
  * device and flips the display's plane to it.
  *
- * The composer's present call only hands the newest client target over and
- * returns: it never waits for the GPU, the copy or the flip, so the other
- * displays are not held back. A frame that arrives while another is copied
- * replaces the one waiting. A buffer is never written while it may be on
+ * The composer's present call hands the newest client target over and returns:
+ * it never waits for the GPU or the flip. It does wait, for a copy still
+ * reading the client target before, so the renderer is not handed that buffer
+ * back while it is read (at most 100 ms; after that a frame that arrives
+ * while another is copied replaces the one waiting). A buffer is never written while it may be on
  * screen, and a frame that fails to copy leaves the previous one shown.
  *
  * The thread copies with the display's GPU (EGL) when it can, else with the
@@ -154,6 +155,8 @@ class ClientTargetCopier {
   std::mutex mutex_;
   std::condition_variable wake_;
   std::condition_variable ready_;
+  /* The thread is done reading the client target it took. */
+  std::condition_variable idle_;
   std::thread thread_;
   bool stop_ = false;
 
@@ -177,6 +180,8 @@ class ClientTargetCopier {
   bool flip_due_ = false;
 
   std::optional<Frame> pending_;
+  /* The thread holds a client target, from taking it to the end of its copy. */
+  bool copying_ = false;
   uint64_t dropped_ = 0;
 
   uint32_t plane_id_ = 0;

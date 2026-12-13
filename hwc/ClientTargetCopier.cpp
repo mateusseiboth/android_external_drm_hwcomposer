@@ -46,6 +46,8 @@ namespace {
 constexpr uint32_t kBytesPerPixel = 4;
 constexpr int kFenceTimeoutMs = 1000;
 constexpr auto kReadyTimeout = std::chrono::seconds(3);
+/* Longest a frame waits for the copy before it, which took 90 ms at worst. */
+constexpr auto kPaceTimeout = std::chrono::milliseconds(100);
 constexpr auto kStatsPeriod = std::chrono::seconds(2);
 constexpr auto kFlipRetry = std::chrono::milliseconds(1);
 constexpr int kFlipRetries = 200;
@@ -195,6 +197,13 @@ auto ClientTargetCopier::Present(LayerData &layer, const AtomicCommitArgs &args,
     }
   }
 
+  /* The renderer gets a client target back once the next one is presented,
+   * and the thread reads it until its copy is done. Presenting only after
+   * the copy before has finished keeps the renderer from drawing into a
+   * buffer still being read (a torn frame, and a copy that waits for that
+   * drawing), and from drawing frames that would only be replaced. */
+  idle_.wait_for(lock, kPaceTimeout,
+                 [this]() { return !copying_ && !pending_.has_value(); });
   if (pending_) {
     dropped_++;
   }
@@ -272,9 +281,16 @@ void ClientTargetCopier::RunThread() {
     }
     std::optional<Frame> frame = std::move(pending_);
     pending_.reset();
+    copying_ = frame.has_value();
     lock.unlock();
     if (frame) {
       CopyFrame(*frame);
+      /* The client target is not read any more: the next frame may come. */
+      {
+        const std::lock_guard done(mutex_);
+        copying_ = false;
+      }
+      idle_.notify_all();
     }
     FlipLatest();
     lock.lock();
