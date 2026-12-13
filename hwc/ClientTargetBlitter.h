@@ -60,6 +60,11 @@ class ClientTargetBlitter {
    * and not to be shown. */
   virtual auto Blit(const BufferInfo &src, const ScanoutBuffer &dst)
       -> bool = 0;
+
+  /* Lets go of every client target the blitter kept, so none stays alive
+   * after the renderer freed it. */
+  virtual void Flush() {
+  }
 };
 
 /* Whether a client target can be blitted at all: linear, 32 bits per pixel. */

@@ -46,8 +46,11 @@ namespace {
 constexpr uint32_t kBytesPerPixel = 4;
 constexpr int kFenceTimeoutMs = 1000;
 constexpr auto kReadyTimeout = std::chrono::seconds(3);
-/* Longest a frame waits for the copy before it, which took 90 ms at worst. */
-constexpr auto kPaceTimeout = std::chrono::milliseconds(100);
+/* Longest a frame waits for the copy before it: one frame of the display,
+ * kept within these. Present runs on the thread that presents every display,
+ * so the wait is never longer than a frame. */
+constexpr auto kPaceMin = std::chrono::milliseconds(4);
+constexpr auto kPaceMax = std::chrono::milliseconds(17);
 constexpr auto kStatsPeriod = std::chrono::seconds(2);
 constexpr auto kFlipRetry = std::chrono::milliseconds(1);
 constexpr int kFlipRetries = 200;
@@ -155,7 +158,9 @@ auto ClientTargetCopier::GetFb(const BufferInfo &bi)
 
 auto ClientTargetCopier::Present(LayerData &layer, const AtomicCommitArgs &args,
                                  uint32_t plane_id, uint32_t fb_property_id,
-                                 bool display_active) -> Result {
+                                 bool display_active,
+                                 std::chrono::nanoseconds frame_period)
+    -> Result {
   if (!layer.bi) {
     static std::atomic<uint32_t> no_bi;
     const uint32_t count = ++no_bi;
@@ -202,7 +207,8 @@ auto ClientTargetCopier::Present(LayerData &layer, const AtomicCommitArgs &args,
    * the copy before has finished keeps the renderer from drawing into a
    * buffer still being read (a torn frame, and a copy that waits for that
    * drawing), and from drawing frames that would only be replaced. */
-  idle_.wait_for(lock, kPaceTimeout,
+  idle_.wait_for(lock, std::clamp<std::chrono::nanoseconds>(
+                           frame_period, kPaceMin, kPaceMax),
                  [this]() { return !copying_ && !pending_.has_value(); });
   if (pending_) {
     dropped_++;
@@ -227,6 +233,14 @@ auto ClientTargetCopier::Present(LayerData &layer, const AtomicCommitArgs &args,
   presented_ = published_;
   layer.fb = pool->buffers[published_].fb;
   return Result::kCommit;
+}
+
+void ClientTargetCopier::Flush() {
+  {
+    const std::lock_guard lock(mutex_);
+    flush_ = true;
+  }
+  wake_.notify_one();
 }
 
 void ClientTargetCopier::NoteCommitted(const AtomicCommitArgs &args) {
@@ -257,7 +271,7 @@ void ClientTargetCopier::MarkShown(size_t index) {
 }
 
 auto ClientTargetCopier::IsWorkPending() const -> bool {
-  return stop_ || pending_.has_value() || (flip_due_ && on_screen_);
+  return stop_ || flush_ || pending_.has_value() || (flip_due_ && on_screen_);
 }
 
 void ClientTargetCopier::RunThread() {
@@ -282,7 +296,11 @@ void ClientTargetCopier::RunThread() {
     std::optional<Frame> frame = std::move(pending_);
     pending_.reset();
     copying_ = frame.has_value();
+    const bool flush = std::exchange(flush_, false);
     lock.unlock();
+    if (flush) {
+      blitter_->Flush();
+    }
     if (frame) {
       CopyFrame(*frame);
       /* The client target is not read any more: the next frame may come. */
@@ -495,6 +513,9 @@ auto ClientTargetCopier::CreatePool(const BufferInfo &bi)
   /* The old pool stays until a commit shows the new one. */
   retired_pool_ = pool_;
   pool_ = pool;
+  /* A new size of client target: the old ones are not needed any more. */
+  flush_ = true;
+  wake_.notify_one();
   published_ = 0;
   presented_ = kNone;
   shown_ = {kNone, kNone};
