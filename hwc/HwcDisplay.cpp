@@ -321,7 +321,12 @@ auto HwcDisplay::ValidateStagedComposition() -> std::vector<ChangedLayer> {
     flatcon_->NewFrame();
   }
 
-  validated_composition_.emplace(pipeline_->planner->ValidateDisplay(this));
+  validated_composition_.emplace(
+      client_only_next_frame_
+          ? CompositionPlanner::GetFlattenedComposition(
+                GetOrderLayersByZPos(), FlattenReason::kValidateFailed)
+          : pipeline_->planner->ValidateDisplay(this));
+  client_only_next_frame_ = false;
 
   // Iterate through the layers to find which layers actually changed.
   std::vector<ChangedLayer> changed_layers;
@@ -431,6 +436,7 @@ auto HwcDisplay::PresentStagedComposition(
   }
 
   bool has_client = false;
+  bool has_plane_layers = false;
   for (const auto &[id, layer] : layers_) {
     stats.total_pixops += layer.GetPixOps();
     switch (layer.GetValidatedType()) {
@@ -440,6 +446,7 @@ auto HwcDisplay::PresentStagedComposition(
         break;
       case CompositionType::kDevice:
       case CompositionType::kCursor:
+        has_plane_layers = true;
         ++stats.used_plane_count;
         break;
       case CompositionType::kSolidColor:
@@ -462,6 +469,14 @@ auto HwcDisplay::PresentStagedComposition(
     attributes.present_failed = true;
     ++stats.failed_kms_present;
     comp_stats_[attributes] += stats;
+    /* The client target of this frame lacks the layers meant for planes, and a
+     * failed commit may have cleared the screen: SurfaceFlinger composes the
+     * next frame whole, right away. A frame that fails without planes does not
+     * ask again, so this never loops. */
+    if (has_plane_layers) {
+      client_only_next_frame_ = true;
+      hwc_->SendRefreshEventToClient(handle_);
+    }
     return false;
   }
 

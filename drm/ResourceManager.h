@@ -78,6 +78,10 @@ class ResourceManager {
 
   auto GetVirtualDisplayPipeline() -> std::shared_ptr<DrmDisplayPipeline>;
   auto GetWritebackConnectorsCount() -> uint32_t;
+  /* Displays given to the frontend, over every DRM device. */
+  auto GetAttachedDisplayCount() const -> size_t {
+    return attached_pipelines_.size();
+  }
   auto GetInternalDisplayNames() -> const std::set<std::string>&;
 
   static auto GetTimeMonotonicNs() -> int64_t;

@@ -390,6 +390,9 @@ class HwcDisplay : public ICompositorDisplay {
   std::shared_ptr<DrmDisplayPipeline> pipeline_;
 
   std::unique_ptr<FlatteningController> flatcon_;
+  /* A commit that showed layers on planes failed: the GPU composes the whole
+   * next frame, which brings back what those planes showed (#351). */
+  bool client_only_next_frame_{};
   std::unique_ptr<HdcpController> hdcpcon_;
 
   std::unique_ptr<VSyncWorker> vsync_worker_;

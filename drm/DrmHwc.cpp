@@ -98,6 +98,7 @@ void DrmHwc::FinalizeDisplayBinding() {
   }
 
   // Finally, send hotplug events to the client
+  const bool displays_changed = !deferred_hotplug_events_.empty();
   for (auto &dhe : deferred_hotplug_events_) {
     SendHotplugEventToClient(dhe.first, dhe.second);
   }
@@ -107,6 +108,19 @@ void DrmHwc::FinalizeDisplayBinding() {
     displays_.erase(handle);
   }
   displays_for_removal_list_.clear();
+
+  /* Whether the panel uses overlay planes depends on how many displays there
+   * are (ro.vendor.hwc.use_overlay_planes=panel, #351): every display composes
+   * again now, so the panel gives its planes back before a new monitor turns
+   * on, and takes them again when the last monitor goes. */
+  if (!displays_changed) {
+    return;
+  }
+  for (const auto &[handle, display] : displays_) {
+    if (!display->IsInHeadlessMode()) {
+      SendRefreshEventToClient(handle);
+    }
+  }
 }
 
 bool DrmHwc::BindDisplay(std::shared_ptr<DrmDisplayPipeline> pipeline) {

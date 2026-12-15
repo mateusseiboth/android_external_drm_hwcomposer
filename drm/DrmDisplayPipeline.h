@@ -93,6 +93,7 @@ struct DrmDisplayPipeline {
       -> std::unique_ptr<DrmDisplayPipeline>;
 
   auto GetUsablePlanes() const -> UsablePlanes;
+  auto UsesOverlayPlanes() const -> bool;
 
   DrmConnector *FindWritebackConnectorForPipeline() const;
 

@@ -26,13 +26,21 @@ enum class CtmHandling {
   kDrmOrIgnore, /* Handled by DRM is possible, otherwise displayed as is */
 };
 
+/* ro.vendor.hwc.use_overlay_planes: which displays put layers on overlay
+ * planes. */
+enum class OverlayPlanes {
+  kOff,       /* "0": only the primary and cursor planes */
+  kOn,        /* "1", the default: every display */
+  kPanelOnly, /* "panel": the PC's own panel while it is the only display */
+};
+
 class Properties {
  public:
   static auto IsPresentFenceNotReliable() -> bool;
   static auto InternalDisplayNames() -> std::string;
   static auto UseExternalDisplayOnly() -> bool;
   static void SetPrimaryDisplayIsMonitor(bool is_monitor);
-  static auto UseOverlayPlanes() -> bool;
+  static auto GetOverlayPlanes() -> OverlayPlanes;
   static auto ScaleWithGpu() -> bool;
   static auto EnableVirtualDisplay() -> bool;
   static auto GetCtmHandling() -> CtmHandling;

@@ -69,6 +69,8 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
   bool SupportsEncoder(DrmEncoder &enc) const;
 
   bool IsInternal() const;
+  /* The PC's own screen: eDP, LVDS or DSI. */
+  bool IsBuiltInPanel() const;
   bool IsVirtual() const;
   bool IsExternal() const;
   bool IsWriteback() const;

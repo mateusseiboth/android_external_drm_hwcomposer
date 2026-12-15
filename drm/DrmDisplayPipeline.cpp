@@ -23,6 +23,7 @@
 #include "drm/DrmDevice.h"
 #include "drm/DrmEncoder.h"
 #include "drm/DrmPlane.h"
+#include "drm/ResourceManager.h"
 #include "utils/log.h"
 #include "utils/properties.h"
 
@@ -145,10 +146,10 @@ auto DrmDisplayPipeline::GetUsablePlanes() const -> UsablePlanes {
 
   planes.emplace_back(primary_plane);
 
+  const bool use_overlays = UsesOverlayPlanes();
   for (const auto &plane : device->GetPlanes()) {
     if (plane->IsCrtcSupported(*crtc->Get())) {
-      if (Properties::UseOverlayPlanes() &&
-          plane->GetType() == DRM_PLANE_TYPE_OVERLAY) {
+      if (plane->GetType() == DRM_PLANE_TYPE_OVERLAY && use_overlays) {
         auto op = plane->BindPipeline(this, true);
         if (op) {
           planes.emplace_back(op);
@@ -167,6 +168,27 @@ auto DrmDisplayPipeline::GetUsablePlanes() const -> UsablePlanes {
   }
 
   return pair;
+}
+
+/* ro.vendor.hwc.use_overlay_planes=panel (#351): only the PC's own panel, and
+ * only while it is the only display, puts layers on overlay planes. amdgpu's
+ * overlay planes can go to any CRTC and take their display pipes from one pool
+ * shared by every screen: with a second monitor on AMD Renoir the taskbar of the
+ * monitor vanished whenever its screen stood still, and a monitor connected
+ * while the panel holds every pipe has none left to light up. A display of
+ * another GPU than the renderer shows copies of its client target and cannot
+ * scan out the renderer's buffers. */
+auto DrmDisplayPipeline::UsesOverlayPlanes() const -> bool {
+  switch (Properties::GetOverlayPlanes()) {
+    case OverlayPlanes::kOff:
+      return false;
+    case OverlayPlanes::kOn:
+      return true;
+    case OverlayPlanes::kPanelOnly:
+      return connector->Get()->IsBuiltInPanel() && device->IsRenderGpu() &&
+             device->GetResMan().GetAttachedDisplayCount() == 1;
+  }
+  return false;
 }
 
 DrmConnector *DrmDisplayPipeline::FindWritebackConnectorForPipeline() const {

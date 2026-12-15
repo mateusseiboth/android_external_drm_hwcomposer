@@ -17,6 +17,7 @@
 #include "properties.h"
 
 #include <string>
+#include <string_view>
 
 #include <android-base/properties.h>
 
@@ -138,8 +139,15 @@ void Properties::SetPrimaryDisplayIsMonitor(bool is_monitor) {
 #endif
 }
 
-auto Properties::UseOverlayPlanes() -> bool {
-  return (property_get_bool("ro.vendor.hwc.use_overlay_planes", 1) != 0);
+auto Properties::GetOverlayPlanes() -> OverlayPlanes {
+  constexpr char kName[] = "ro.vendor.hwc.use_overlay_planes";
+  char value[PROPERTY_VALUE_MAX];
+  property_get(kName, value, "");
+  if (std::string_view(value) == "panel") {
+    return OverlayPlanes::kPanelOnly;
+  }
+  return property_get_bool(kName, 1) != 0 ? OverlayPlanes::kOn
+                                          : OverlayPlanes::kOff;
 }
 
 auto Properties::ScaleWithGpu() -> bool {
