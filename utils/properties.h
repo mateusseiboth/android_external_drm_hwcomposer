@@ -26,8 +26,8 @@ enum class CtmHandling {
   kDrmOrIgnore, /* Handled by DRM is possible, otherwise displayed as is */
 };
 
-/* ro.vendor.hwc.use_overlay_planes: which displays put layers on overlay
- * planes. */
+/* ro.vendor.hwc.use_overlay_planes (vendor.hwc.drm.use_overlay_planes
+ * overrides it for tests): which displays put layers on overlay planes. */
 enum class OverlayPlanes {
   kOff,       /* "0": only the primary and cursor planes */
   kOn,        /* "1", the default: every display */

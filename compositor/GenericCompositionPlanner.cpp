@@ -16,6 +16,10 @@
 
 #include "GenericCompositionPlanner.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cinttypes>
+#include <cmath>
 #include <tuple>
 #include <vector>
 
@@ -41,10 +45,156 @@ const HwcLayer* GetCursorLayer(const std::vector<const HwcLayer*>& layers) {
   return *it;
 }
 
+// FNV-1a, a byte at a time.
+uint64_t Mix(uint64_t hash, uint64_t value) {
+  constexpr uint64_t kPrime = 0x100000001b3ULL;
+  constexpr int kBytes = 8;
+  constexpr int kBitsPerByte = 8;
+  constexpr uint64_t kByteMask = 0xff;
+  for (int i = 0; i < kBytes; i++) {
+    hash ^= (value >> (i * kBitsPerByte)) & kByteMask;
+    hash *= kPrime;
+  }
+  return hash;
+}
+
+constexpr uint64_t kFirstWaitFrames = 16;
+constexpr uint64_t kMaxWaitFrames = 2048;
+constexpr uint32_t kOverlayRefusalsBeforeHold = 4;
+constexpr size_t kMaxRefusedLayouts = 64;
+
+// 16 frames after the first refusal, twice as many after each further one, at
+// most 2048.
+uint64_t GetWaitFrames(uint32_t refusals) {
+  constexpr uint32_t kMaxShift = 7;
+  const uint32_t shift = std::min(refusals > 0 ? refusals - 1 : 0, kMaxShift);
+  return std::min(kFirstWaitFrames << shift, kMaxWaitFrames);
+}
+
 }  // namespace
+
+bool GenericCompositionPlanner::LayoutBackoff::ShouldTest(
+    const PlaneLayout& layout) const {
+  if (layout.uses_overlays && frame_ < overlays_held_until_) {
+    return false;
+  }
+  auto it = refused_.find(layout.key);
+  return it == refused_.end() || frame_ >= it->second.retry_frame;
+}
+
+void GenericCompositionPlanner::LayoutBackoff::Record(const PlaneLayout& layout,
+                                                      bool accepted) {
+  if (accepted) {
+    refused_.erase(layout.key);
+    if (layout.uses_overlays) {
+      overlay_refusals_in_row_ = 0;
+    }
+    return;
+  }
+
+  if (refused_.size() >= kMaxRefusedLayouts) {
+    for (auto it = refused_.begin(); it != refused_.end();) {
+      it = frame_ >= it->second.retry_frame ? refused_.erase(it)
+                                            : std::next(it);
+    }
+    if (refused_.size() >= kMaxRefusedLayouts) {
+      refused_.clear();
+    }
+  }
+
+  auto& refusal = refused_[layout.key];
+  ++refusal.count;
+  const uint64_t wait = GetWaitFrames(refusal.count);
+  refusal.retry_frame = frame_ + wait;
+
+  uint64_t hold = 0;
+  if (layout.uses_overlays &&
+      ++overlay_refusals_in_row_ >= kOverlayRefusalsBeforeHold) {
+    hold = GetWaitFrames(overlay_refusals_in_row_ - kOverlayRefusalsBeforeHold +
+                         1);
+    overlays_held_until_ = frame_ + hold;
+  }
+
+  static std::atomic<uint32_t> refusals;
+  const uint32_t count = ++refusals;
+  ALOGI_IF(IsLogDue(count),
+           "Plane layout refused by the driver (%u times), tested again in "
+           "%" PRIu64 " frames%s",
+           count, wait, hold != 0 ? ", every overlay layout waits too" : "");
+}
+
+auto GenericCompositionPlanner::GetPlaneLayout(
+    const ICompositorDisplay* display,
+    const std::vector<const HwcLayer*>& layers, const CompositionTypeMap& types)
+    -> PlaneLayout {
+  constexpr uint64_t kOffsetBasis = 0xcbf29ce484222325ULL;
+  uint64_t key = kOffsetBasis;
+  size_t device_layers = 0;
+  bool has_client = false;
+  const auto [width, height] = display->GetSize();
+
+  for (const auto* layer : layers) {
+    auto it = types.find(layer);
+    const auto type = it != types.end() ? it->second
+                                        : CompositionType::kInvalid;
+    key = Mix(key, static_cast<uint64_t>(type));
+    if (type == CompositionType::kClient) {
+      has_client = true;
+      continue;
+    }
+    if (type != CompositionType::kDevice && type != CompositionType::kCursor) {
+      continue;
+    }
+    device_layers += type == CompositionType::kDevice ? 1 : 0;
+
+    const auto& data = layer->GetLayerData();
+    const auto& pi = data.pi;
+    if (data.bi) {
+      key = Mix(key, data.bi->format);
+      key = Mix(key, data.bi->modifiers[0]);
+      key = Mix(key, static_cast<uint64_t>(data.bi->blend_mode));
+    }
+    const auto& src = pi.source_crop.f_rect;
+    const auto& dst = pi.display_frame.i_rect;
+    key = Mix(key, src ? static_cast<uint64_t>(std::lround(src->Width())) : 0);
+    key = Mix(key, src ? static_cast<uint64_t>(std::lround(src->Height())) : 0);
+    key = Mix(key, dst ? static_cast<uint64_t>(dst->Width()) : 0);
+    key = Mix(key, dst ? static_cast<uint64_t>(dst->Height()) : 0);
+    // amdgpu shows the cursor as an overlay when the planes under it leave
+    // part of the screen uncovered.
+    const bool covers_display = !dst ||
+                                (dst->left <= 0 && dst->top <= 0 &&
+                                 dst->right >= static_cast<int32_t>(width) &&
+                                 dst->bottom >= static_cast<int32_t>(height));
+    key = Mix(key, covers_display ? 1 : 0);
+    key = Mix(key, pi.RequireScalingOrPhasing() ? 1 : 0);
+    key = Mix(key, (pi.transform.hflip ? 1U : 0U) |
+                       (pi.transform.vflip ? 2U : 0U) |
+                       (pi.transform.rotate90 ? 4U : 0U));
+    key = Mix(key, pi.alpha < kAlphaOpaque ? 1 : 0);
+  }
+
+  return {.key = key,
+          .uses_overlays = device_layers + (has_client ? 1 : 0) > 1};
+}
+
+bool GenericCompositionPlanner::TestComposition(
+    const ICompositorDisplay* display,
+    const std::vector<const HwcLayer*>& layers,
+    ValidatedComposition& composition) {
+  const auto layout = GetPlaneLayout(display, layers,
+                                     composition.composition_types);
+  if (!backoff_.ShouldTest(layout)) {
+    return false;
+  }
+  const bool accepted = display->TestComposition(composition);
+  backoff_.Record(layout, accepted);
+  return accepted;
+}
 
 auto GenericCompositionPlanner::ValidateDisplay(
     const ICompositorDisplay* display) -> ValidatedComposition {
+  backoff_.NewFrame();
   const auto layers = display->GetOrderLayersByZPos();
 
   const FlatteningController* flatcon = display->GetFlatCon();
@@ -67,8 +217,14 @@ auto GenericCompositionPlanner::ValidateDisplay(
     ValidatedComposition cursor_composition{
         .composition_types = GetCompositionTypes(layers, 0, layers.size() - 1,
                                                  /*use_cursor_plane=*/true)};
-    use_cursor_plane = display->TestComposition(cursor_composition);
+    use_cursor_plane = TestComposition(display, layers, cursor_composition);
   }
+
+  // The pointer goes on the cursor plane or to the GPU, never on an overlay
+  // plane (#351): the overlay planes stay for windows, and a pointer moving on
+  // one changes the layout of the planes every frame.
+  const bool cursor_to_client = cursor_layer != nullptr &&
+                                cursor_plane != nullptr && !use_cursor_plane;
 
   size_t client_start = 0;
   size_t client_size = 0;
@@ -83,7 +239,7 @@ auto GenericCompositionPlanner::ValidateDisplay(
 
     bool testing_needed = client_start != 0 || client_size != layers.size();
     if (testing_needed) {
-      return display->TestComposition(validated_composition);
+      return TestComposition(display, layers, validated_composition);
     }
 
     // Reset the plan in case it was set during a previous test.
@@ -94,13 +250,14 @@ auto GenericCompositionPlanner::ValidateDisplay(
 
   // Initial composition attempt.
   std::tie(client_start, client_size) = GetClientLayers(display, layers,
-                                                        use_cursor_plane);
+                                                        use_cursor_plane,
+                                                        cursor_to_client);
   bool success = validate_and_test();
 
   // Cursor fallback: convert all non-cursor layers to client composition and
   // reattempt. (Cursor layer is preserved as _either_ cursor _or_ device
   // composited.)
-  if (!success && cursor_layer != nullptr) {
+  if (!success && cursor_layer != nullptr && !cursor_to_client) {
     if (layers.back()->GetSfType() != CompositionType::kCursor) {
       ALOGE("Cursor layer was not found at highest z-order");
       // Continue to next fallback.
@@ -127,12 +284,16 @@ auto GenericCompositionPlanner::ValidateDisplay(
 
 std::tuple<size_t, size_t> GenericCompositionPlanner::GetClientLayers(
     const ICompositorDisplay* display,
-    const std::vector<const HwcLayer*>& layers, bool use_cursor_plane) {
+    const std::vector<const HwcLayer*>& layers, bool use_cursor_plane,
+    bool cursor_to_client) {
   size_t client_start = 0;
   size_t client_size = 0;
 
   for (size_t z_order = 0; z_order < layers.size(); ++z_order) {
-    if (IsClientLayer(display, layers[z_order])) {
+    const bool client_cursor = cursor_to_client &&
+                               layers[z_order]->GetSfType() ==
+                                   CompositionType::kCursor;
+    if (client_cursor || IsClientLayer(display, layers[z_order])) {
       if (client_size == 0) {
         client_start = z_order;
       }

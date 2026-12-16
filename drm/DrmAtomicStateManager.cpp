@@ -45,6 +45,18 @@
 
 namespace android::drm_hwcomposer {
 
+/* A frame with layers on overlay planes (#351). */
+static auto HasOverlayPlanes(const AtomicCommitArgs &args) -> bool {
+  if (!args.composition) {
+    return false;
+  }
+  const auto &plan = args.composition->plan;
+  return std::any_of(plan.begin(), plan.end(), [](const auto &joining) {
+    return joining.plane &&
+           joining.plane->Get()->GetType() == DRM_PLANE_TYPE_OVERLAY;
+  });
+}
+
 auto DrmAtomicStateManager::CreateInstance(DrmDisplayPipeline *pipe)
     -> std::unique_ptr<DrmAtomicStateManager> {
   auto dasm = std::unique_ptr<DrmAtomicStateManager>(
@@ -134,6 +146,13 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
    * switch (the "Seamless commit failed" on the next frame rate change). */
   const bool modeset = !args.seamless && (args.display_mode.has_value() ||
                                           args.power_mode.has_value());
+  /* A layout on overlay planes that the driver refuses without a modeset goes
+   * to the GPU instead (#351): its test fails, so the planner falls back
+   * within validateDisplay. With the retry its test passed, and every change
+   * of layout then cost a full modeset of the panel at present: a blank
+   * screen, and on AMD a reprogrammed display pipe each time. */
+  const bool modeset_fallback = !modeset && !args.seamless &&
+                                !HasOverlayPlanes(args);
   uint32_t flags = modeset ? DRM_MODE_ATOMIC_ALLOW_MODESET : 0U;
   const int error_buf_max_size = 64;
   char err_buf[error_buf_max_size];
@@ -144,7 +163,7 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
     auto err = drmModeAtomicCommit(*drm->GetFd(),
                                    atomic_request->property_set.get(),
                                    flags | DRM_MODE_ATOMIC_TEST_ONLY, drm);
-    if (err != 0 && !modeset && !args.seamless) {
+    if (err != 0 && modeset_fallback) {
       err = drmModeAtomicCommit(*drm->GetFd(),
                                 atomic_request->property_set.get(),
                                 DRM_MODE_ATOMIC_ALLOW_MODESET |
@@ -170,7 +189,7 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
                               flags, drm);
   }
 
-  if (err != 0 && !modeset && !args.seamless) {
+  if (err != 0 && modeset_fallback) {
     ATRACE_NAME("ModesetFallbackCommit");
     const int first_errno = errno;
     err = drmModeAtomicCommit(*drm->GetFd(), atomic_request->property_set.get(),

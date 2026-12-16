@@ -16,6 +16,7 @@
 
 #include "properties.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -139,15 +140,35 @@ void Properties::SetPrimaryDisplayIsMonitor(bool is_monitor) {
 #endif
 }
 
-auto Properties::GetOverlayPlanes() -> OverlayPlanes {
-  constexpr char kName[] = "ro.vendor.hwc.use_overlay_planes";
-  char value[PROPERTY_VALUE_MAX];
-  property_get(kName, value, "");
-  if (std::string_view(value) == "panel") {
+static auto ParseOverlayPlanes(std::string_view value)
+    -> std::optional<OverlayPlanes> {
+  if (value == "panel") {
     return OverlayPlanes::kPanelOnly;
   }
-  return property_get_bool(kName, 1) != 0 ? OverlayPlanes::kOn
-                                          : OverlayPlanes::kOff;
+  if (value == "1" || value == "y" || value == "yes" || value == "true" ||
+      value == "on") {
+    return OverlayPlanes::kOn;
+  }
+  if (value == "0" || value == "n" || value == "no" || value == "false" ||
+      value == "off") {
+    return OverlayPlanes::kOff;
+  }
+  return std::nullopt;
+}
+
+/* ro.vendor.hwc.use_overlay_planes, which the build sets. For a test,
+ * vendor.hwc.drm.use_overlay_planes overrides it from the next frame on,
+ * without a new build: setprop vendor.hwc.drm.use_overlay_planes panel (and an
+ * empty value to go back). Unset or unknown: "1", drm_hwcomposer's default. */
+auto Properties::GetOverlayPlanes() -> OverlayPlanes {
+  char value[PROPERTY_VALUE_MAX];
+  property_get("vendor.hwc.drm.use_overlay_planes", value, "");
+  auto planes = ParseOverlayPlanes(value);
+  if (planes) {
+    return *planes;
+  }
+  property_get("ro.vendor.hwc.use_overlay_planes", value, "");
+  return ParseOverlayPlanes(value).value_or(OverlayPlanes::kOn);
 }
 
 auto Properties::ScaleWithGpu() -> bool {

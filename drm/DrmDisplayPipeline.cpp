@@ -167,6 +167,21 @@ auto DrmDisplayPipeline::GetUsablePlanes() const -> UsablePlanes {
     }
   }
 
+  /* Never more planes than the driver blends on one CRTC (#351). The cursor
+   * plane is not one of the overlay planes, but where it can take one of the
+   * driver's slots (amdgpu's overlay cursor) a slot stays free for it, so a
+   * layout on overlay planes never fails because the pointer is shown. */
+  const auto &budget = device->GetPlaneBudget();
+  if (budget) {
+    size_t max_planes = budget->max_planes_per_crtc;
+    if (cursor && budget->cursor_takes_a_plane && max_planes > 1) {
+      --max_planes;
+    }
+    if (planes.size() > max_planes) {
+      planes.resize(max_planes);
+    }
+  }
+
   return pair;
 }
 

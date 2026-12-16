@@ -105,6 +105,20 @@ class DrmDevice {
   int GetProperty(uint32_t obj_id, uint32_t obj_type, const char *prop_name,
                   DrmProperty *property) const;
 
+  /* What the driver blends on one CRTC at a time, when it refuses more than the
+   * planes it offers for that CRTC (#351). */
+  struct PlaneBudget {
+    /* Planes on one CRTC, the primary plane included. */
+    size_t max_planes_per_crtc;
+    /* The cursor plane can take one of them. */
+    bool cursor_takes_a_plane;
+  };
+
+  /* nullopt: every plane offered for a CRTC can be used at once. */
+  auto GetPlaneBudget() const -> const std::optional<PlaneBudget> & {
+    return plane_budget_;
+  }
+
   const std::optional<std::pair<uint64_t, uint64_t>> &GetCapCursorSize() const {
     return cap_cursor_size_;
   }
@@ -130,6 +144,7 @@ class DrmDevice {
   std::pair<uint32_t, uint32_t> min_resolution_;
   std::pair<uint32_t, uint32_t> max_resolution_;
   std::optional<std::pair<uint64_t, uint64_t>> cap_cursor_size_;
+  std::optional<PlaneBudget> plane_budget_;
 
   bool HasAddFb2ModifiersSupport_{};
   bool is_render_gpu_ = true;

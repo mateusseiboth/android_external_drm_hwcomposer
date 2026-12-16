@@ -53,6 +53,34 @@ namespace android::drm_hwcomposer {
 
 DrmDevice::~DrmDevice() = default;
 
+/* amdgpu's display core blends at most MAX_SURFACES (4, dc/dc.h) planes on one
+ * stream: dc_state_add_plane() refuses a fifth with "can not attach plane_state
+ * ... Maximum is: 4" and the commit fails with EINVAL. The driver offers one
+ * primary plane per CRTC and max_slave_planes overlay planes for any CRTC (3 on
+ * DCN 2.1, 3.5 and 3.5.1), so the primary plane and every overlay plane fill a
+ * stream. The cursor plane then takes a fifth one whenever the display core
+ * draws it as an overlay: a plane under it is scaled, YUV or has a color
+ * pipeline, or the planes leave part of the screen uncovered
+ * (dm_crtc_get_cursor_mode()). With overlay planes on the panel (#351) the ROG
+ * Flow Z13 (DCN 3.5.1) refused about 60 test commits a second that way. */
+static auto FindPlaneBudget(const std::string &driver)
+    -> std::optional<DrmDevice::PlaneBudget> {
+  struct DriverPlaneBudget {
+    const char *driver;
+    DrmDevice::PlaneBudget budget;
+  };
+  static constexpr std::array<DriverPlaneBudget, 1> kBudgets = {{
+      {.driver = "amdgpu",
+       .budget = {.max_planes_per_crtc = 4, .cursor_takes_a_plane = true}},
+  }};
+  for (const auto &entry : kBudgets) {
+    if (driver == entry.driver) {
+      return entry.budget;
+    }
+  }
+  return std::nullopt;
+}
+
 /* The connector and the card dirs of sysfs live below the device
  * (.../0000:03:00.0/drm/card1/card1-eDP-1): cut at "/drm/" so every path names the PCI device
  * itself and two of them compare equal when they are the same GPU. */
@@ -267,6 +295,13 @@ auto DrmDevice::Init(const char *path) -> int {
       planes_.emplace_back(std::move(plane));
     }
   }
+
+  plane_budget_ = FindPlaneBudget(GetName());
+  ALOGI_IF(plane_budget_.has_value(), "%s: at most %zu planes on one CRTC%s",
+           path, plane_budget_ ? plane_budget_->max_planes_per_crtc : 0,
+           plane_budget_ && plane_budget_->cursor_takes_a_plane
+               ? ", the cursor plane included"
+               : "");
 
   if (Properties::DropDrmMasterAfterInit()) {
     ALOGI("Dropping drm master.");
