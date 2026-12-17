@@ -147,6 +147,7 @@ auto DrmDisplayPipeline::GetUsablePlanes() const -> UsablePlanes {
   planes.emplace_back(primary_plane);
 
   const bool use_overlays = UsesOverlayPlanes();
+  const bool use_cursor = UsesCursorPlane();
   for (const auto &plane : device->GetPlanes()) {
     if (plane->IsCrtcSupported(*crtc->Get())) {
       if (plane->GetType() == DRM_PLANE_TYPE_OVERLAY && use_overlays) {
@@ -154,7 +155,7 @@ auto DrmDisplayPipeline::GetUsablePlanes() const -> UsablePlanes {
         if (op) {
           planes.emplace_back(op);
         }
-      } else if (plane->GetType() == DRM_PLANE_TYPE_CURSOR) {
+      } else if (plane->GetType() == DRM_PLANE_TYPE_CURSOR && use_cursor) {
         if (cursor) {
           ALOGW(
               "Encountered multiple cursor planes for CRTC %d. Ignoring "
@@ -204,6 +205,22 @@ auto DrmDisplayPipeline::UsesOverlayPlanes() const -> bool {
              device->GetResMan().GetAttachedDisplayCount() == 1;
   }
   return false;
+}
+
+/* vendor.hwc.drm.cursor_plane (#279): "0" and "1" for a test, else the cursor
+ * plane unless the display engine draws the pointer on it with artifacts
+ * (amdgpu on DCE 8). Without the cursor plane SurfaceFlinger draws the pointer
+ * into the client target. */
+auto DrmDisplayPipeline::UsesCursorPlane() const -> bool {
+  switch (Properties::GetCursorPlane()) {
+    case CursorPlane::kOff:
+      return false;
+    case CursorPlane::kOn:
+      return true;
+    case CursorPlane::kAuto:
+      return !device->IsCursorPlaneUnreliable();
+  }
+  return true;
 }
 
 DrmConnector *DrmDisplayPipeline::FindWritebackConnectorForPipeline() const {

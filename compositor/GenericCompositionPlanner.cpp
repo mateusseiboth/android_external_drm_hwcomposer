@@ -222,9 +222,11 @@ auto GenericCompositionPlanner::ValidateDisplay(
 
   // The pointer goes on the cursor plane or to the GPU, never on an overlay
   // plane (#351): the overlay planes stay for windows, and a pointer moving on
-  // one changes the layout of the planes every frame.
-  const bool cursor_to_client = cursor_layer != nullptr &&
-                                cursor_plane != nullptr && !use_cursor_plane;
+  // one changes the layout of the planes every frame. That holds too when the
+  // cursor plane is left unused on purpose (#279, amdgpu on DCE 8).
+  const bool cursor_to_client = cursor_layer != nullptr && !use_cursor_plane &&
+                                (cursor_plane != nullptr ||
+                                 display->IsCursorPlaneOff());
 
   size_t client_start = 0;
   size_t client_size = 0;

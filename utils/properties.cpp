@@ -140,20 +140,29 @@ void Properties::SetPrimaryDisplayIsMonitor(bool is_monitor) {
 #endif
 }
 
+/* The words property_get_bool() takes for on and off. */
+static auto ParseOnOff(std::string_view value) -> std::optional<bool> {
+  if (value == "1" || value == "y" || value == "yes" || value == "true" ||
+      value == "on") {
+    return true;
+  }
+  if (value == "0" || value == "n" || value == "no" || value == "false" ||
+      value == "off") {
+    return false;
+  }
+  return std::nullopt;
+}
+
 static auto ParseOverlayPlanes(std::string_view value)
     -> std::optional<OverlayPlanes> {
   if (value == "panel") {
     return OverlayPlanes::kPanelOnly;
   }
-  if (value == "1" || value == "y" || value == "yes" || value == "true" ||
-      value == "on") {
-    return OverlayPlanes::kOn;
+  const auto on = ParseOnOff(value);
+  if (!on) {
+    return std::nullopt;
   }
-  if (value == "0" || value == "n" || value == "no" || value == "false" ||
-      value == "off") {
-    return OverlayPlanes::kOff;
-  }
-  return std::nullopt;
+  return *on ? OverlayPlanes::kOn : OverlayPlanes::kOff;
 }
 
 /* ro.vendor.hwc.use_overlay_planes, which the build sets. For a test,
@@ -169,6 +178,19 @@ auto Properties::GetOverlayPlanes() -> OverlayPlanes {
   }
   property_get("ro.vendor.hwc.use_overlay_planes", value, "");
   return ParseOverlayPlanes(value).value_or(OverlayPlanes::kOn);
+}
+
+/* vendor.hwc.drm.cursor_plane, read every frame like the overlay planes, so a
+ * test needs no restart: setprop vendor.hwc.drm.cursor_plane 0 (or 1, and
+ * "auto" or an empty value to go back). Unset or unknown: kAuto. */
+auto Properties::GetCursorPlane() -> CursorPlane {
+  char value[PROPERTY_VALUE_MAX];
+  property_get("vendor.hwc.drm.cursor_plane", value, "");
+  const auto on = ParseOnOff(value);
+  if (!on) {
+    return CursorPlane::kAuto;
+  }
+  return *on ? CursorPlane::kOn : CursorPlane::kOff;
 }
 
 auto Properties::ScaleWithGpu() -> bool {

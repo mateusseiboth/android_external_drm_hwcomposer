@@ -119,6 +119,13 @@ class DrmDevice {
     return plane_budget_;
   }
 
+  /* The display engine draws the pointer on the cursor plane with artifacts
+   * (#279): unless vendor.hwc.drm.cursor_plane says otherwise, the cursor
+   * plane stays unused. */
+  auto IsCursorPlaneUnreliable() const {
+    return cursor_plane_unreliable_;
+  }
+
   const std::optional<std::pair<uint64_t, uint64_t>> &GetCapCursorSize() const {
     return cap_cursor_size_;
   }
@@ -148,6 +155,7 @@ class DrmDevice {
 
   bool HasAddFb2ModifiersSupport_{};
   bool is_render_gpu_ = true;
+  bool cursor_plane_unreliable_ = false;
 
   std::unique_ptr<DrmFbImporter> drm_fb_importer_;
 

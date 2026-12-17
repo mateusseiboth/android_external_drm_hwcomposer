@@ -39,6 +39,7 @@ class MockCompositorDisplay : public ICompositorDisplay {
   MOCK_METHOD(size_t, GetNumAvailablePlanes, (), (const));
   MOCK_METHOD(std::shared_ptr<BindingOwner<DrmPlane>>, GetCursorPlane, (),
               (const));
+  MOCK_METHOD(bool, IsCursorPlaneOff, (), (const));
   MOCK_METHOD(bool, TestComposition,
               (CompositionPlanner::ValidatedComposition&), (const));
   MOCK_METHOD(bool, CtmByGpu, (), (const));

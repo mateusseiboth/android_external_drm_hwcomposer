@@ -16,6 +16,7 @@
 
 #include "DrmDevice.h"
 
+#include <amdgpu_drm.h>
 #include <drm_fourcc.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -79,6 +80,46 @@ static auto FindPlaneBudget(const std::string &driver)
     }
   }
   return std::nullopt;
+}
+
+/* amdgpu's display core takes its display engine from the GPU family
+ * (resource_parse_asic_id()), the same family AMDGPU_INFO_DEV_INFO reports:
+ * AMDGPU_FAMILY_CI (Bonaire, Hawaii) is DCE 8.0 and AMDGPU_FAMILY_KV (Kaveri,
+ * Kabini, Mullins) DCE 8.1 or 8.3. No other family runs DCE 8, and every one of
+ * these families does. The only caller has checked that the driver is amdgpu:
+ * the ioctl number means something else to another driver. */
+static auto HasDce8Display(int fd) -> bool {
+  drm_amdgpu_info_device info{};
+  drm_amdgpu_info request{};
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  request.return_pointer = reinterpret_cast<uintptr_t>(&info);
+  request.return_size = sizeof(info);
+  request.query = AMDGPU_INFO_DEV_INFO;
+  if (drmIoctl(fd, DRM_IOCTL_AMDGPU_INFO, &request) != 0) {
+    return false;
+  }
+  return info.family == AMDGPU_FAMILY_CI || info.family == AMDGPU_FAMILY_KV;
+}
+
+/* Display engines whose cursor plane draws the pointer with artifacts
+ * (#279): on DCE 8.3 (AMD Mullins, ASUS X454Y) amdgpu's display core leaves
+ * garbage on and around the pointer, where radeon on the same chip draws it
+ * clean. There SurfaceFlinger draws the pointer with the other layers. */
+static auto HasUnreliableCursorPlane(const std::string &driver, int fd)
+    -> bool {
+  struct DriverCursorQuirk {
+    const char *driver;
+    bool (*is_unreliable)(int fd);
+  };
+  static constexpr std::array<DriverCursorQuirk, 1> kQuirks = {{
+      {.driver = "amdgpu", .is_unreliable = HasDce8Display},
+  }};
+  for (const auto &quirk : kQuirks) {
+    if (driver == quirk.driver) {
+      return quirk.is_unreliable(fd);
+    }
+  }
+  return false;
 }
 
 /* The connector and the card dirs of sysfs live below the device
@@ -302,6 +343,13 @@ auto DrmDevice::Init(const char *path) -> int {
            plane_budget_ && plane_budget_->cursor_takes_a_plane
                ? ", the cursor plane included"
                : "");
+
+  cursor_plane_unreliable_ = HasUnreliableCursorPlane(GetName(), *GetFd());
+  ALOGI_IF(cursor_plane_unreliable_,
+           "%s: the cursor plane draws the pointer badly on this display "
+           "engine, the pointer is drawn with the other layers "
+           "(vendor.hwc.drm.cursor_plane=1 uses it anyway)",
+           path);
 
   if (Properties::DropDrmMasterAfterInit()) {
     ALOGI("Dropping drm master.");

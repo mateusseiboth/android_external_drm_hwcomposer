@@ -237,6 +237,7 @@ class HwcDisplay : public ICompositorDisplay {
 
   size_t GetNumAvailablePlanes() const override;
   std::shared_ptr<BindingOwner<DrmPlane>> GetCursorPlane() const override;
+  bool IsCursorPlaneOff() const override;
 
   bool CtmByGpu() const override;
 

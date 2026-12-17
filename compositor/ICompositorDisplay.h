@@ -42,6 +42,9 @@ class ICompositorDisplay {
 
   virtual size_t GetNumAvailablePlanes() const = 0;
   virtual std::shared_ptr<BindingOwner<DrmPlane>> GetCursorPlane() const = 0;
+  // Whether the cursor plane is left unused on purpose (#279), so the pointer
+  // is drawn by the GPU: GetCursorPlane() then returns nullptr.
+  virtual bool IsCursorPlaneOff() const = 0;
 
   virtual bool TestComposition(
       CompositionPlanner::ValidatedComposition &composition) const = 0;

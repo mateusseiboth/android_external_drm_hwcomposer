@@ -94,6 +94,7 @@ struct DrmDisplayPipeline {
 
   auto GetUsablePlanes() const -> UsablePlanes;
   auto UsesOverlayPlanes() const -> bool;
+  auto UsesCursorPlane() const -> bool;
 
   DrmConnector *FindWritebackConnectorForPipeline() const;
 

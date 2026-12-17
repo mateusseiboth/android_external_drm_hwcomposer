@@ -34,6 +34,14 @@ enum class OverlayPlanes {
   kPanelOnly, /* "panel": the PC's own panel while it is the only display */
 };
 
+/* vendor.hwc.drm.cursor_plane (#279): whether the pointer goes on the
+ * driver's cursor plane. */
+enum class CursorPlane {
+  kAuto, /* "auto", the default: unless the display engine draws it badly */
+  kOff,  /* "0": SurfaceFlinger draws the pointer with the other layers */
+  kOn,   /* "1": always, where the driver offers a cursor plane */
+};
+
 class Properties {
  public:
   static auto IsPresentFenceNotReliable() -> bool;
@@ -41,6 +49,7 @@ class Properties {
   static auto UseExternalDisplayOnly() -> bool;
   static void SetPrimaryDisplayIsMonitor(bool is_monitor);
   static auto GetOverlayPlanes() -> OverlayPlanes;
+  static auto GetCursorPlane() -> CursorPlane;
   static auto ScaleWithGpu() -> bool;
   static auto EnableVirtualDisplay() -> bool;
   static auto GetCtmHandling() -> CtmHandling;
