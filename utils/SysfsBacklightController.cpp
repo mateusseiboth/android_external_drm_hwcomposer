@@ -16,6 +16,7 @@
 
 #include "SysfsBacklightController.h"
 
+#include <algorithm>
 #include <limits>
 #include <linux/fb.h>
 #include <set>
@@ -44,6 +45,22 @@ class FsBacklightFileInterface : public BacklightFileInterface {
     return ::android::base::WriteStringToFile(content, path);
   }
 };
+
+// The lowest raw level written while the display is on. The composer's 0.0 is
+// the panel's lowest brightness and only -1 turns the backlight off, but many
+// laptop panels (intel_backlight on an HP ZBook) go black at raw 0 and at the
+// lowest raw levels. Like systemd-backlight, the floor is 1% of max_brightness
+// or 1 step, whichever is larger. A backlight that handles the encoding itself
+// (scale "linear", amdgpu) maps its 0 to the firmware's minimum light: 1 step
+// is enough there, and a 1% floor in linear light would leave the bottom sixth
+// of the slider without effect.
+auto MinLevelWhenOn(float max, bool hw_handles_encoding) -> int {
+  const int max_level = static_cast<int>(max);
+  const int min_level = hw_handles_encoding
+                            ? 1
+                            : std::max(1, static_cast<int>(max / 100.0F));
+  return std::min(min_level, max_level);
+}
 
 }  // namespace
 
@@ -179,7 +196,8 @@ auto SysfsBacklightController::SetBrightness(std::optional<float> brightness)
 
   float val = hw_handles_encoding_ ? *brightness : HlgOetf(*brightness);
 
-  int normalized = static_cast<int>(max_ * val);
+  int normalized = std::max(static_cast<int>(max_ * val),
+                            MinLevelWhenOn(max_, hw_handles_encoding_));
   ALOGV("Set brightness to %f (signal=%f/value=%d)", *brightness, val,
         normalized);
   std::string brightness_path(sysfs_path_);
