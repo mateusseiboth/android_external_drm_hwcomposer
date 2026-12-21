@@ -78,6 +78,9 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
 
     /* The CRTC's color matrix, to set it only when it changes */
     std::shared_ptr<drm_color_ctm> ctm;
+
+    /* VRR_ENABLED as committed, to set it only when it changes */
+    std::optional<bool> vrr_enabled;
   };
 
   // State for a pending atomic request. Includes the pending kms objects and
@@ -119,6 +122,12 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
   // The following members must only be updated after a successful commit to
   // reflect the current state of DRM for the display.
   KmsState committed_frame_state_;
+
+  /* Read when a mode is set: whether the sink can vary its refresh, and whether
+   * the mode is the fastest of its size (the one SurfaceFlinger runs when no
+   * app asks for a rate). */
+  bool vrr_capable_{};
+  bool vrr_mode_is_fastest_{};
   DstRectInfo whole_display_rect_{};
 
   void CleanFailedCommit();
@@ -129,6 +138,7 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
   bool SetDisplayModeIfNeeded(const AtomicCommitArgs &args,
                               AtomicRequest &request);
   bool SetCtmIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
+  bool SetVrrIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
   bool SetColorSpaceIfNeeded(const AtomicCommitArgs &args,
                              AtomicRequest &request);
   bool SetContentTypeIfNeeded(const AtomicCommitArgs &args,

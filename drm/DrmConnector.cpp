@@ -91,6 +91,13 @@ DrmConnector::DrmConnector(DrmModeConnectorUnique connector, DrmDevice *drm,
     : connector_(std::move(connector)), drm_(drm), index_in_res_array_(index) {
 }
 
+auto DrmConnector::IsVrrCapable() -> bool {
+  if (!GetOptionalConnectorProperty("vrr_capable", &vrr_capable_property_)) {
+    return false;
+  }
+  return vrr_capable_property_.GetValue().value_or(0) != 0;
+}
+
 auto DrmConnector::Init()-> bool {
   if (!GetConnectorProperty("DPMS", &dpms_property_) ||
       !GetConnectorProperty("CRTC_ID", &crtc_id_property_)) {
@@ -164,6 +171,7 @@ auto DrmConnector::Init()-> bool {
                                &hdcp_content_type_property_);
 
   GetOptionalConnectorProperty("min bpc", &min_bpc_property_);
+  GetOptionalConnectorProperty("vrr_capable", &vrr_capable_property_);
 
   if (GetOptionalConnectorProperty("panel orientation", &panel_orientation_)) {
     panel_orientation_

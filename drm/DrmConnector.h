@@ -90,6 +90,12 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
     return modes_;
   }
 
+  /*
+   * Whether the sink can vary its refresh (vrr_capable). The kernel sets it
+   * from the EDID of the sink plugged in now, so it is read again each time.
+   */
+  auto IsVrrCapable() -> bool;
+
   auto &GetDpmsProperty() const {
     return dpms_property_;
   }
@@ -182,6 +188,7 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
   DrmProperty content_type_property_;
   DrmProperty content_protection_property_;
   DrmProperty min_bpc_property_;
+  DrmProperty vrr_capable_property_;
   DrmProperty hdr_output_metadata_property_;
   DrmProperty hdcp_content_type_property_;
 
