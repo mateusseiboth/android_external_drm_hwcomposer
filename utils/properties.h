@@ -51,6 +51,7 @@ class Properties {
   static auto GetOverlayPlanes() -> OverlayPlanes;
   static auto GetCursorPlane() -> CursorPlane;
   static auto IsVrrAllowed() -> bool;
+  static void SetVrrCapableSeen();
   static auto ScaleWithGpu() -> bool;
   static auto EnableVirtualDisplay() -> bool;
   static auto GetCtmHandling() -> CtmHandling;

@@ -378,6 +378,9 @@ bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
   if (args.display_mode) {
     const auto &mode = *args.display_mode;
     vrr_capable_ = pipe_->connector->Get()->IsVrrCapable();
+    if (vrr_capable_) {
+      Properties::SetVrrCapableSeen();
+    }
     float fastest = 0.0F;
     for (const auto &other : pipe_->connector->Get()->GetModes()) {
       if (other.SameSize(mode)) {

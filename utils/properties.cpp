@@ -140,6 +140,22 @@ void Properties::SetPrimaryDisplayIsMonitor(bool is_monitor) {
 #endif
 }
 
+/**
+ * Tells Settings that a screen able to vary its refresh (vrr_capable, #351)
+ * got a mode in this boot: Settings > Display shows the variable refresh rate
+ * switch only then. Set once and kept until the next boot.
+ */
+void Properties::SetVrrCapableSeen() {
+#ifdef ANDROID
+  static bool seen = false;
+  if (seen) {
+    return;
+  }
+  seen = true;
+  android::base::SetProperty("vendor.pc.display.vrr_capable", "1");
+#endif
+}
+
 /* The words property_get_bool() takes for on and off. */
 static auto ParseOnOff(std::string_view value) -> std::optional<bool> {
   if (value == "1" || value == "y" || value == "yes" || value == "true" ||
