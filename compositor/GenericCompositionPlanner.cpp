@@ -198,15 +198,17 @@ auto GenericCompositionPlanner::ValidateDisplay(
   const auto layers = display->GetOrderLayersByZPos();
 
   const FlatteningController* flatcon = display->GetFlatCon();
-  if (flatcon != nullptr && flatcon->ShouldFlatten()) {
-    return GetFlattenedComposition(layers, FlattenReason::kStaticScene);
-  }
+  const bool static_scene = flatcon != nullptr && flatcon->ShouldFlatten();
 
+  // A color matrix the GPU applies covers the pointer too.
   if (display->CtmByGpu()) {
-    return GetFlattenedComposition(layers, FlattenReason::kCtmWithOffset);
+    return GetFlattenedComposition(layers, static_scene
+                                               ? FlattenReason::kStaticScene
+                                               : FlattenReason::kCtmWithOffset);
   }
 
   bool use_cursor_plane = false;
+  ValidatedComposition cursor_composition{};
   const auto* cursor_layer = GetCursorLayer(layers);
   const auto cursor_plane = display->GetCursorPlane();
   if (cursor_layer != nullptr && cursor_plane != nullptr &&
@@ -214,10 +216,24 @@ auto GenericCompositionPlanner::ValidateDisplay(
       cursor_plane->Get()->IsValidForLayer(&cursor_layer->GetLayerData())) {
     // Create and test a composition using only cursor plane and all other
     // layers client-composited to infer whether the cursor plane can be used.
-    ValidatedComposition cursor_composition{
+    cursor_composition
         .composition_types = GetCompositionTypes(layers, 0, layers.size() - 1,
-                                                 /*use_cursor_plane=*/true)};
+                                                 /*use_cursor_plane=*/true);
     use_cursor_plane = TestComposition(display, layers, cursor_composition);
+  }
+
+  // A static scene goes to the GPU in one client target, but the pointer stays
+  // on the cursor plane (#510). Flattened with the rest, it went from cursor to
+  // client after a second without frames and back to cursor at its next move,
+  // and SurfaceFlinger's composition prediction then reported a change from
+  // client to cursor at every move that followed a pause.
+  if (static_scene && use_cursor_plane) {
+    cursor_composition.flatten_reason = FlattenReason::kStaticScene;
+    cursor_composition.cursor_plane_validated = true;
+    return cursor_composition;
+  }
+  if (static_scene) {
+    return GetFlattenedComposition(layers, FlattenReason::kStaticScene);
   }
 
   // The pointer goes on the cursor plane or to the GPU, never on an overlay
