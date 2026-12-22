@@ -50,6 +50,7 @@ class Properties {
   static void SetPrimaryDisplayIsMonitor(bool is_monitor);
   static auto GetOverlayPlanes() -> OverlayPlanes;
   static auto GetCursorPlane() -> CursorPlane;
+  static auto IsVrrAllowed() -> bool;
   static auto ScaleWithGpu() -> bool;
   static auto EnableVirtualDisplay() -> bool;
   static auto GetCtmHandling() -> CtmHandling;

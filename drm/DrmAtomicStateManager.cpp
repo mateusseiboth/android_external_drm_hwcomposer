@@ -42,6 +42,7 @@
 #include "utils/ColorUtil.h"
 #include "utils/fd.h"
 #include "utils/log.h"
+#include "utils/properties.h"
 
 namespace android::drm_hwcomposer {
 
@@ -359,6 +360,47 @@ bool DrmAtomicStateManager::SetDisplayModeIfNeeded(const AtomicCommitArgs &args,
   return true;
 }
 
+/*
+ * Variable refresh (#351) on a sink that can vary it (vrr_capable), while the
+ * mode is the fastest of its size: SurfaceFlinger then has no rate to keep, and
+ * the panel refreshes when a frame is ready (48 to 180 Hz on a ROG Flow Z13).
+ * A slower mode is a rate SurfaceFlinger chose for a video, and with
+ * amdgpu.freesync_video those modes are the same timing with a longer vertical
+ * blank: VRR stays off and the mode keeps its exact rate. Off with
+ * vendor.hwc.drm.vrr=0 or persist.sys.pc.display.vrr=false (Settings).
+ */
+bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
+                                           AtomicRequest &request) {
+  auto *crtc = pipe_->crtc->Get();
+  if (!crtc->GetVrrEnabledProperty()) {
+    return true;
+  }
+  if (args.display_mode) {
+    const auto &mode = *args.display_mode;
+    vrr_capable_ = pipe_->connector->Get()->IsVrrCapable();
+    float fastest = 0.0F;
+    for (const auto &other : pipe_->connector->Get()->GetModes()) {
+      if (other.SameSize(mode)) {
+        fastest = std::max(fastest, other.GetVRefresh());
+      }
+    }
+    constexpr float kSameRateHz = 0.5F;
+    vrr_mode_is_fastest_ = mode.GetVRefresh() + kSameRateHz >= fastest;
+  }
+  const bool enabled = vrr_capable_ && vrr_mode_is_fastest_ &&
+                       Properties::IsVrrAllowed();
+  auto &committed = request.new_frame_state.vrr_enabled;
+  if (committed && *committed == enabled) {
+    return true;
+  }
+  if (!crtc->GetVrrEnabledProperty().AtomicSet(*request.property_set,
+                                               enabled ? 1 : 0)) {
+    return false;
+  }
+  committed = enabled;
+  return true;
+}
+
 bool DrmAtomicStateManager::SetCtmIfNeeded(const AtomicCommitArgs &args,
                                            AtomicRequest &request) {
   auto *crtc = pipe_->crtc->Get();
@@ -618,6 +660,11 @@ DrmAtomicStateManager::GetAtomicModeReqForArgs(AtomicCommitArgs &args) {
 
   if (!SetCtmIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set CTM blob");
+    return nullptr;
+  }
+
+  if (!SetVrrIfNeeded(args, *atomic_request)) {
+    ALOGE("Failed to set VRR_ENABLED");
     return nullptr;
   }
 

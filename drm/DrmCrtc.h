@@ -65,6 +65,11 @@ class DrmCrtc : public PipelineBindable<DrmCrtc> {
     return ctm_property_;
   }
 
+  /* VRR_ENABLED: the CRTC may vary its refresh within the connector's range. */
+  auto &GetVrrEnabledProperty() const {
+    return vrr_enabled_property_;
+  }
+
  private:
   DrmCrtc(DrmModeCrtcUnique crtc, uint32_t index)
       : crtc_(std::move(crtc)), index_in_res_array_(index){};
@@ -78,6 +83,7 @@ class DrmCrtc : public PipelineBindable<DrmCrtc> {
   DrmProperty active_property_;
   DrmProperty mode_property_;
   DrmProperty out_fence_ptr_property_;
+  DrmProperty vrr_enabled_property_;
 };
 
 }  // namespace android::drm_hwcomposer

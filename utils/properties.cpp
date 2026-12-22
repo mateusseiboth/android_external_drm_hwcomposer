@@ -193,6 +193,19 @@ auto Properties::GetCursorPlane() -> CursorPlane {
   return *on ? CursorPlane::kOn : CursorPlane::kOff;
 }
 
+/* Variable refresh on sinks that can vary it (#351). vendor.hwc.drm.vrr (0 or
+ * 1, read every frame) overrides for a test; else persist.sys.pc.display.vrr,
+ * the switch in Settings > Display; on when neither is set. */
+auto Properties::IsVrrAllowed() -> bool {
+  char value[PROPERTY_VALUE_MAX];
+  property_get("vendor.hwc.drm.vrr", value, "");
+  if (const auto on = ParseOnOff(value)) {
+    return *on;
+  }
+  property_get("persist.sys.pc.display.vrr", value, "");
+  return ParseOnOff(value).value_or(true);
+}
+
 auto Properties::ScaleWithGpu() -> bool {
   return (property_get_bool("vendor.hwc.drm.scale_with_gpu", 0) != 0);
 }

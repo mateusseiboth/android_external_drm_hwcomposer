@@ -62,6 +62,11 @@ auto DrmCrtc::CreateInstance(DrmDevice &dev, uint32_t crtc_id, uint32_t index)
     return {};
   }
 
+  ret = GetCrtcProperty(dev, *c, "VRR_ENABLED", &c->vrr_enabled_property_);
+  if (ret != 0) {
+    ALOGV("Missing optional VRR_ENABLED property");
+  }
+
   if (!dev.GetResMan().UseColorPipeline()) {
     ret = GetCrtcProperty(dev, *c, "CTM", &c->ctm_property_);
     if (ret != 0) {
