@@ -783,9 +783,11 @@ bool HwcDisplay::Init() {
   client_target_scanned_out_ = false;
   // A screen of another GPU than the one that renders (the HDMI port of a
   // laptop's discrete GPU, with the panel on the integrated one) shows copies
-  // of the client target instead.
+  // of the client target instead. The copies are flipped with atomic commits:
+  // a legacy KMS driver (#519) takes the CPU's copy of a client target it
+  // cannot scan out (ClientTargetConverter::CreateForRefused) instead.
   if (!is_virtual_ && !IsInHeadlessMode() &&
-      !pipeline_->device->IsRenderGpu()) {
+      !pipeline_->device->IsRenderGpu() && !pipeline_->device->IsLegacyKms()) {
     client_target_copier_ = std::make_unique<
         ClientTargetCopier>(*pipeline_->device, *pipeline_->importer);
     ALOGI(

@@ -84,6 +84,14 @@ class DrmDevice {
     return HasAddFb2ModifiersSupport_;
   }
 
+  /* The driver has no atomic modesetting (radeon, amdgpu with dc=0): the
+   * atomic properties of CRTCs, connectors and planes are hidden, and a frame
+   * is shown with drmModeSetCrtc and drmModePageFlip on the primary plane
+   * (DrmLegacyCommitSink). */
+  auto IsLegacyKms() const {
+    return is_legacy_kms_;
+  }
+
   /* Whether the GPU that renders (allocates every buffer: the one that drives
    * the laptop's panel) drives this device's displays. A display of another device, such as the HDMI port of a laptop's
    * discrete GPU, cannot scan out the renderer's buffers. */
@@ -154,6 +162,7 @@ class DrmDevice {
   std::optional<PlaneBudget> plane_budget_;
 
   bool HasAddFb2ModifiersSupport_{};
+  bool is_legacy_kms_ = false;
   bool is_render_gpu_ = true;
   bool cursor_plane_unreliable_ = false;
 

@@ -221,10 +221,18 @@ auto DrmDevice::Init(const char *path) -> int {
     return ret;
   }
 
+  /* Drivers without atomic modesetting refuse the cap (EOPNOTSUPP): radeon
+   * (every pre-GCN AMD GPU, such as the Radeon HD 5000 and 6000 series, #519)
+   * and amdgpu with dc=0. Their screens were left without a display, and the
+   * primary one fell back to the 1024x768 headless mode. They are driven with
+   * the legacy modeset and page flip ioctls instead. */
   ret = drmSetClientCap(*GetFd(), DRM_CLIENT_CAP_ATOMIC, 1);
   if (ret != 0) {
-    ALOGE("Failed to set atomic cap %d", ret);
-    return ret;
+    is_legacy_kms_ = true;
+    ALOGI(
+        "%s has no atomic modesetting (%d): legacy KMS, the primary plane "
+        "only",
+        path, ret);
   }
 
 #ifdef DRM_CLIENT_CAP_WRITEBACK_CONNECTORS
@@ -520,6 +528,14 @@ auto DrmDevice::RefreshConnectors()
 }
 
 auto DrmDevice::ResetConnectorsAndCrtcs() -> void {
+  if (is_legacy_kms_) {
+    for (const auto &crtc : crtcs_) {
+      const int err = drmModeSetCrtc(*GetFd(), crtc->GetId(), 0, 0, 0, nullptr,
+                                     0, nullptr);
+      ALOGE_IF(err != 0, "Failed to turn off CRTC %d: %d", crtc->GetId(), err);
+    }
+    return;
+  }
   auto pset = MakeDrmModeAtomicReqUnique();
   if (!pset) {
     ALOGE("Failed to allocate property set");

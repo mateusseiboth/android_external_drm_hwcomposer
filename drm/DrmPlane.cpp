@@ -16,10 +16,14 @@
 
 #include "DrmPlane.h"
 
+#include <drm_fourcc.h>
+
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cinttypes>
 #include <cstdint>
+#include <string>
 
 #include "bufferinfo/BufferInfoGetter.h"
 #include "drm/DrmColorOp.h"
@@ -99,6 +103,39 @@ bool VerifyColorPipeline(
 
   return true;
 }
+
+/* drm_crtc_init() gives the CRTC of a driver without universal planes a
+ * primary plane that lists XRGB8888 and ARGB8888 alone, the formats every such
+ * driver takes, and marks the list as made up (format_default): the kernel
+ * then leaves the format of a modeset to the driver. Where the driver also
+ * scans out the RGBA client target, the plane takes it without a conversion by
+ * the CPU: radeon from R600 on (atombios_crtc.c, the red and blue crossbar)
+ * and amdgpu's non-DC display code (dce_v6_0.c to dce_v11_0.c). */
+auto GetLegacyPrimaryExtraFormats(const std::string &driver)
+    -> std::vector<uint32_t> {
+  struct DriverFormats {
+    const char *driver;
+    std::array<uint32_t, 2> formats;
+  };
+  static constexpr std::array<DriverFormats, 2> kDrivers = {{
+      {.driver = "radeon",
+       .formats = {DRM_FORMAT_XBGR8888, DRM_FORMAT_ABGR8888}},
+      {.driver = "amdgpu",
+       .formats = {DRM_FORMAT_XBGR8888, DRM_FORMAT_ABGR8888}},
+  }};
+  for (const auto &entry : kDrivers) {
+    if (driver == entry.driver) {
+      return {entry.formats.begin(), entry.formats.end()};
+    }
+  }
+  return {};
+}
+
+auto IsCoreDefaultFormatList(const std::vector<uint32_t> &formats) -> bool {
+  return formats.size() == 2 &&
+         std::count(formats.begin(), formats.end(), DRM_FORMAT_XRGB8888) == 1 &&
+         std::count(formats.begin(), formats.end(), DRM_FORMAT_ARGB8888) == 1;
+}
 }  // namespace
 
 auto DrmPlane::CreateInstance(DrmDevice &dev, uint32_t plane_id)
@@ -144,6 +181,16 @@ int DrmPlane::Init() {
     default:
       ALOGE("Invalid plane type %" PRIu64, *type);
       return -EINVAL;
+  }
+
+  /* A legacy KMS driver hides the atomic properties: its primary plane is
+   * shown with drmModeSetCrtc and drmModePageFlip (DrmLegacyCommitSink). */
+  if (drm_->IsLegacyKms()) {
+    if (type_ == DRM_PLANE_TYPE_PRIMARY && IsCoreDefaultFormatList(formats_)) {
+      const auto extra = GetLegacyPrimaryExtraFormats(drm_->GetName());
+      formats_.insert(formats_.end(), extra.begin(), extra.end());
+    }
+    return 0;
   }
 
   if (!GetPlaneProperty("CRTC_ID", crtc_property_) ||
