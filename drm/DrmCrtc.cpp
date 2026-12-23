@@ -44,6 +44,12 @@ auto DrmCrtc::CreateInstance(DrmDevice &dev, uint32_t crtc_id, uint32_t index)
 
   auto c = std::unique_ptr<DrmCrtc>(new DrmCrtc(std::move(crtc), index));
 
+  /* The atomic properties are hidden from a client of a driver without
+   * atomic modesetting: DrmLegacyCommitSink sets modes with drmModeSetCrtc. */
+  if (dev.IsLegacyKms()) {
+    return c;
+  }
+
   int ret = GetCrtcProperty(dev, *c, "ACTIVE", &c->active_property_);
   if (ret != 0) {
     ALOGE("Failed to get ACTIVE property");

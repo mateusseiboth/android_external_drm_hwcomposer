@@ -146,6 +146,12 @@ auto DrmDisplayPipeline::GetUsablePlanes() const -> UsablePlanes {
 
   planes.emplace_back(primary_plane);
 
+  /* Legacy KMS (#519) shows only the primary plane: SurfaceFlinger draws the
+   * pointer and every other layer into the client target. */
+  if (device->IsLegacyKms()) {
+    return pair;
+  }
+
   const bool use_overlays = UsesOverlayPlanes();
   const bool use_cursor = UsesCursorPlane();
   for (const auto &plane : device->GetPlanes()) {

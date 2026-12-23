@@ -23,7 +23,9 @@
 #include "compositor/GenericLayerMapperCompositionPlanner.h"
 #include "drm/DrmAtomicStateManager.h"
 #include "drm/DrmConnector.h"
+#include "drm/DrmDevice.h"
 #include "drm/DrmDisplayPipeline.h"
+#include "drm/DrmLegacyCommitSink.h"
 #include "utils/properties.h"
 
 namespace android::drm_hwcomposer {
@@ -35,13 +37,22 @@ GenericBackend::GenericBackend(const std::string& name)
     : BackendManager::Backend(name) {
 }
 
+/* A driver without atomic modesetting (#519) takes legacy modesets and page
+ * flips. */
+static auto CreateCommitSink(DrmDisplayPipeline& pipeline)
+    -> std::unique_ptr<DrmAtomicCommitSink> {
+  if (pipeline.device->IsLegacyKms()) {
+    return DrmLegacyCommitSink::CreateInstance(&pipeline);
+  }
+  return DrmAtomicStateManager::CreateInstance(&pipeline);
+}
+
 std::unique_ptr<DrmDisplayPipeline> GenericBackend::CreatePipeline(
     DrmConnector& connector) {
   auto pipeline = DrmDisplayPipeline::CreatePipeline(connector);
   if (pipeline) {
     pipeline->planner = CreateCompositionPlanner();
-    pipeline->atomic_commit_sink = DrmAtomicStateManager::CreateInstance(
-        pipeline.get());
+    pipeline->atomic_commit_sink = CreateCommitSink(*pipeline);
   }
   return pipeline;
 }

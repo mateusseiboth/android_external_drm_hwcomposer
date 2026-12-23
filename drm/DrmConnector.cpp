@@ -99,8 +99,10 @@ auto DrmConnector::IsVrrCapable() -> bool {
 }
 
 auto DrmConnector::Init()-> bool {
+  /* CRTC_ID is an atomic property, hidden on a legacy KMS driver. */
   if (!GetConnectorProperty("DPMS", &dpms_property_) ||
-      !GetConnectorProperty("CRTC_ID", &crtc_id_property_)) {
+      (!drm_->IsLegacyKms() &&
+       !GetConnectorProperty("CRTC_ID", &crtc_id_property_))) {
     return false;
   }
 

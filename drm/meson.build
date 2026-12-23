@@ -8,6 +8,7 @@ src_common += files(
     'DrmEncoder.cpp',
     'DrmFbImporter.cpp',
     'DrmHwc.cpp',
+    'DrmLegacyCommitSink.cpp',
     'DrmMode.cpp',
     'DrmPlane.cpp',
     'DrmProperty.cpp',
