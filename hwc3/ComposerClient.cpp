@@ -489,6 +489,28 @@ static auto GetBufferCache(HwcDisplay* parent, HwcLayer& layer)
   return std::static_pointer_cast<GrallocBufferCache>(frontend_private_data);
 }
 
+/* Whether switching |display| to |config| keeps the size of its client
+ * targets. */
+static bool IsSameResolution(HwcDisplay* display, int32_t config) {
+  const HwcDisplayConfig* current_config = display->GetCurrentConfig();
+  const HwcDisplayConfig* next_config = display->GetConfig(config);
+  return current_config != nullptr && next_config != nullptr &&
+         current_config->mode.SameSize(next_config->mode);
+}
+
+/* Client framebuffer management:
+ * https://source.android.com/docs/core/graphics/framebuffer-mgmt
+ * SurfaceFlinger allocates client targets of the new size only once a mode of
+ * another size is in use, so the slots are cleared only after the switch. A
+ * refused mode leaves the display, and SurfaceFlinger's client targets, at the
+ * old size: had their slots been cleared, every later client target, sent by
+ * slot only, would fail to import and the screen would stop updating. (#533)
+ */
+static void ClearClientTargetSlots(HwcDisplay* display) {
+  auto& client_layer = display->GetClientLayer();
+  GetBufferCache(display, client_layer)->ClearSlots();
+}
+
 ComposerClient::ComposerClient() {
   DEBUG_FUNC();
 }
@@ -752,6 +774,14 @@ void ComposerClient::ExecuteDisplayCommand(const DisplayCommand& command) {
         case HwcDisplay::ConfigError::kSeamlessNotPossible:
           cmd_result_writer_->AddError(hwc3::Error::kSeamlessNotPossible);
           break;
+#if __ANDROID_API__ >= 36
+        /* A mode KMS refuses: SurfaceFlinger reports it as rejected and the
+         * display manager stops asking for it, so a mode kept in the settings
+         * that this screen cannot show falls back to the one in use. (#533) */
+        case HwcDisplay::ConfigError::kConfigFailed:
+          cmd_result_writer_->AddError(hwc3::Error::kConfigFailed);
+          break;
+#endif
         default:
           cmd_result_writer_->AddError(hwc3::Error::kBadConfig);
           break;
@@ -1309,20 +1339,7 @@ ndk::ScopedAStatus ComposerClient::setActiveConfigWithConstraints(
     return ToBinderStatus(hwc3::Error::kSeamlessNotAllowed);
   }
 
-  const HwcDisplayConfig* current_config = display->GetCurrentConfig();
-  const HwcDisplayConfig* next_config = display->GetConfig(config);
-  const bool same_resolution = current_config != nullptr &&
-                               next_config != nullptr &&
-                               current_config->mode.SameSize(next_config->mode);
-
-  /* Client framebuffer management:
-   * https://source.android.com/docs/core/graphics/framebuffer-mgmt
-   */
-  if (!same_resolution) {
-    auto& client_layer = display->GetClientLayer();
-    auto buffer_cache = GetBufferCache(display, client_layer);
-    buffer_cache->ClearSlots();
-  }
+  const bool same_resolution = IsSameResolution(display, config);
 
   // Always try to queue a seamless commit to reduce jank and flicker artifacts.
   // Fall-back to a full blocking commit otherwise.
@@ -1343,6 +1360,10 @@ ndk::ScopedAStatus ComposerClient::setActiveConfigWithConstraints(
     timeline->newVsyncAppliedTimeNanos = ::android::drm_hwcomposer::
         ResourceManager::GetTimeMonotonicNs();
     timeline->refreshRequired = false;
+  }
+
+  if (!same_resolution && error == HwcDisplay::ConfigError::kNone) {
+    ClearClientTargetSlots(display);
   }
 
   switch (error) {
