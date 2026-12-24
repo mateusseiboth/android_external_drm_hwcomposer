@@ -237,7 +237,13 @@ HwcDisplay::ConfigError HwcDisplay::SetConfig(ConfigId config) {
                                                      modeset_layer_data);
   commit_args.blocking = true;
   if (!ExecuteAtomicCommit(commit_args)) {
-    ALOGE("Blocking config failed.");
+    ALOGE("Blocking config %u (%s) failed: the display stays on its mode",
+          config, new_config->mode.GetName().c_str());
+    /* KMS kept the mode in use, so its output settings stay too. */
+    const HwcDisplayConfig *current_config = GetCurrentConfig();
+    if (current_config != nullptr && hwc_->GetResMan().UseColorPipeline()) {
+      SetOutputType(current_config->output_type);
+    }
     return HwcDisplay::ConfigError::kConfigFailed;
   }
 
