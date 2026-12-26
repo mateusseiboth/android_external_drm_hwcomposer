@@ -58,6 +58,11 @@ static auto HasOverlayPlanes(const AtomicCommitArgs &args) -> bool {
   });
 }
 
+/* A commit that sets a mode or turns the CRTC on or off (#486). */
+static auto ChangesCrtc(const AtomicCommitArgs &args) -> bool {
+  return args.display_mode.has_value() || args.power_mode.has_value();
+}
+
 auto DrmAtomicStateManager::CreateInstance(DrmDisplayPipeline *pipe)
     -> std::unique_ptr<DrmAtomicStateManager> {
   auto dasm = std::unique_ptr<DrmAtomicStateManager>(
@@ -179,6 +184,10 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
   }
 
   WaitLastFrame();
+
+  if (TurnVrrOffAlone(args)) {
+    atomic_request->new_frame_state.vrr_enabled = false;
+  }
 
   bool nonblock = !args.blocking && !args.power_mode;
 
@@ -368,6 +377,17 @@ bool DrmAtomicStateManager::SetDisplayModeIfNeeded(const AtomicCommitArgs &args,
  * amdgpu.freesync_video those modes are the same timing with a longer vertical
  * blank: VRR stays off and the mode keeps its exact rate. Off with
  * vendor.hwc.drm.vrr=0 or persist.sys.pc.display.vrr=false (Settings).
+ *
+ * A commit that sets a mode or turns the CRTC on or off leaves VRR off, and the
+ * next frame turns it on (#486). amdgpu takes what VRR needs while it is on (a
+ * vblank reference, Panel Replay held off) only when VRR goes from off to on
+ * on a lit CRTC, for the display stream it has then. Kept on across a modeset,
+ * the new stream had VRR with Panel Replay allowed. Kept on across screen off
+ * and suspend, amdgpu replayed the off to on step at resume on the dark CRTC
+ * (its WARN in amdgpu_dm_handle_vrr_transition, once per resume), and the
+ * screen came back with VRR on for a stream amdgpu never set up for it, with
+ * Panel Replay not held off: the panel lagged badly after a suspend. VRR also
+ * goes off in a commit of its own before such a commit, see TurnVrrOffAlone().
  */
 bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
                                            AtomicRequest &request) {
@@ -375,12 +395,16 @@ bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
   if (!crtc->GetVrrEnabledProperty()) {
     return true;
   }
-  if (args.display_mode) {
-    const auto &mode = *args.display_mode;
+  /* vrr_capable comes from the EDID of the sink plugged in now: read again at
+   * every mode set and whenever the screen turns on. */
+  if (args.display_mode || args.power_mode == HwcDisplay::PowerMode::kOn) {
     vrr_capable_ = pipe_->connector->Get()->IsVrrCapable();
     if (vrr_capable_) {
       Properties::SetVrrCapableSeen();
     }
+  }
+  if (args.display_mode) {
+    const auto &mode = *args.display_mode;
     float fastest = 0.0F;
     for (const auto &other : pipe_->connector->Get()->GetModes()) {
       if (other.SameSize(mode)) {
@@ -390,8 +414,8 @@ bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
     constexpr float kSameRateHz = 0.5F;
     vrr_mode_is_fastest_ = mode.GetVRefresh() + kSameRateHz >= fastest;
   }
-  const bool enabled = vrr_capable_ && vrr_mode_is_fastest_ &&
-                       Properties::IsVrrAllowed();
+  const bool enabled = !ChangesCrtc(args) && vrr_capable_ &&
+                       vrr_mode_is_fastest_ && Properties::IsVrrAllowed();
   auto &committed = request.new_frame_state.vrr_enabled;
   if (committed && *committed == enabled) {
     return true;
@@ -401,6 +425,35 @@ bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
     return false;
   }
   committed = enabled;
+  return true;
+}
+
+/*
+ * Before a commit that sets a mode or turns the CRTC off, VRR goes off in a
+ * blocking commit of its own while the CRTC is still lit (#486): amdgpu then
+ * drops its vblank reference and the Panel Replay block of the stream it is
+ * about to replace. In the same commit as the screen turning off it would not
+ * count, since amdgpu keeps the VRR state of a dark CRTC as it was, and resume
+ * replayed it. Returns whether VRR is now off.
+ */
+bool DrmAtomicStateManager::TurnVrrOffAlone(const AtomicCommitArgs &args) {
+  auto *crtc = pipe_->crtc->Get();
+  if (!ChangesCrtc(args) || !crtc->GetVrrEnabledProperty() ||
+      !committed_frame_state_.crtc_active_state ||
+      !committed_frame_state_.vrr_enabled.value_or(false)) {
+    return false;
+  }
+  auto property_set = MakeDrmModeAtomicReqUnique();
+  if (!property_set ||
+      !crtc->GetVrrEnabledProperty().AtomicSet(*property_set, 0)) {
+    return false;
+  }
+  auto *drm = pipe_->device;
+  if (drmModeAtomicCommit(*drm->GetFd(), property_set.get(), 0, drm) != 0) {
+    ALOGW("Failed to turn VRR off before the mode set: errno %d", errno);
+    return false;
+  }
+  committed_frame_state_.vrr_enabled = false;
   return true;
 }
 
