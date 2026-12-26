@@ -74,8 +74,13 @@ void ResourceManager::Init() {
   } else {
     path_pattern.resize(path_pattern.size() - 1);
     // Every card<N> that exists, gaps included (UEFI: simpledrm was card0, the GPU is card1).
+    // The index is the device's place among the opened ones, not N: it goes into the port of
+    // every display (HwcDisplay::GetPort), so into the display IDs that the system keeps the
+    // brightness and other display settings under, and N changes between boots (the GPU is card0
+    // or card1 depending on when simpledrm lets go of card0).
     for (const auto &card : ListDrmCards(path_pattern)) {
-      auto dev = DrmDevice::CreateInstance(card.path, this, card.index);
+      auto dev = DrmDevice::CreateInstance(card.path, this,
+                                           static_cast<uint32_t>(drms_.size()));
       if (dev) {
         drms_.emplace_back(std::move(dev));
       }
