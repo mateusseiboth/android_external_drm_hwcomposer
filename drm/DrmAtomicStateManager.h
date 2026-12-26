@@ -139,6 +139,7 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
                               AtomicRequest &request);
   bool SetCtmIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
   bool SetVrrIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
+  bool TurnVrrOffAlone(const AtomicCommitArgs &args);
   bool SetColorSpaceIfNeeded(const AtomicCommitArgs &args,
                              AtomicRequest &request);
   bool SetContentTypeIfNeeded(const AtomicCommitArgs &args,
