@@ -239,6 +239,8 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
         atomic_request->wb_fence_address);
   }
 
+  LogVrrChange(committed_frame_state_.vrr_enabled,
+               atomic_request->new_frame_state.vrr_enabled);
   committed_frame_state_ = std::move(atomic_request->new_frame_state);
 
   if (args.display_mode) {
@@ -436,6 +438,21 @@ bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
  * count, since amdgpu keeps the VRR state of a dark CRTC as it was, and resume
  * replayed it. Returns whether VRR is now off.
  */
+/*
+ * One line each time VRR_ENABLED changes on the screen (#486): a log then shows
+ * whether variable refresh was on, which no other part of Android can tell,
+ * since SurfaceFlinger and its refresh rate overlay only know the mode's rate.
+ * It changes at a mode set, at screen on and off and with the Settings switch.
+ */
+void DrmAtomicStateManager::LogVrrChange(std::optional<bool> before,
+                                         std::optional<bool> after) {
+  if (!after || before.value_or(false) == *after) {
+    return;
+  }
+  ALOGI("VRR %s on %s", *after ? "on" : "off",
+        pipe_->connector->Get()->GetName().c_str());
+}
+
 bool DrmAtomicStateManager::TurnVrrOffAlone(const AtomicCommitArgs &args) {
   auto *crtc = pipe_->crtc->Get();
   if (!ChangesCrtc(args) || !crtc->GetVrrEnabledProperty() ||
@@ -453,6 +470,7 @@ bool DrmAtomicStateManager::TurnVrrOffAlone(const AtomicCommitArgs &args) {
     ALOGW("Failed to turn VRR off before the mode set: errno %d", errno);
     return false;
   }
+  LogVrrChange(committed_frame_state_.vrr_enabled, false);
   committed_frame_state_.vrr_enabled = false;
   return true;
 }
