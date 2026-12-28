@@ -267,7 +267,7 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
         atomic_request->wb_fence_address);
   }
 
-  LogVrrChange(committed_frame_state_.vrr_enabled,
+  NoteVrrChange(committed_frame_state_.vrr_enabled,
                atomic_request->new_frame_state.vrr_enabled);
   committed_frame_state_ = std::move(atomic_request->new_frame_state);
 
@@ -508,9 +508,13 @@ bool DrmAtomicStateManager::SetVrrIfNeeded(const ModeAndVrr &plan,
  * whether variable refresh was on, which no other part of Android can tell,
  * since SurfaceFlinger and its refresh rate overlay only know the mode's rate.
  * It changes at a mode set, at screen on and off and with the Settings switch.
+ * The vsync thread reads it too (VSyncWorker, #681).
  */
-void DrmAtomicStateManager::LogVrrChange(std::optional<bool> before,
-                                         std::optional<bool> after) {
+void DrmAtomicStateManager::NoteVrrChange(std::optional<bool> before,
+                                          std::optional<bool> after) {
+  if (after) {
+    vrr_active_->store(*after);
+  }
   if (!after || before.value_or(false) == *after) {
     return;
   }
@@ -557,7 +561,7 @@ void DrmAtomicStateManager::TurnVrrOffAlone(const AtomicCommitArgs &args) {
              pipe_->connector->Get()->GetName().c_str(), refused_errno, count);
     return;
   }
-  LogVrrChange(committed_frame_state_.vrr_enabled, false);
+  NoteVrrChange(committed_frame_state_.vrr_enabled, false);
   committed_frame_state_.vrr_enabled = false;
 }
 
@@ -605,7 +609,7 @@ void DrmAtomicStateManager::FollowVrrSwitch(const AtomicCommitArgs &args) {
     vrr_refused_ = vrr;
     return;
   }
-  LogVrrChange(state.vrr_enabled, vrr);
+  NoteVrrChange(state.vrr_enabled, vrr);
   state.vrr_enabled = vrr;
   if (mode_blob) {
     state.kms_mode = mode;
@@ -997,6 +1001,11 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::ExecuteAtomicCommit(
         pipe_->connector->Get()->GetName().c_str());
   CleanFailedCommit();
   return std::nullopt;
+}
+
+auto DrmAtomicStateManager::GetVrrActiveFlag() const
+    -> std::shared_ptr<const std::atomic<bool>> {
+  return vrr_active_;
 }
 
 bool DrmAtomicStateManager::IsActive() const {

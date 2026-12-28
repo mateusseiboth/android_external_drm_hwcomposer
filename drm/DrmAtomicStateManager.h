@@ -56,6 +56,8 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
       AtomicCommitArgs &args) override;
   bool IsActive() const override;
   void WaitLastFrame() override;
+  auto GetVrrActiveFlag() const
+      -> std::shared_ptr<const std::atomic<bool>> override;
 
  private:
   // Collection of kms objects that were committed to the kernel. There must be
@@ -143,6 +145,9 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
   bool vrr_refused_{};
   /* The Settings switch as last seen, to follow its changes (#661). */
   std::optional<bool> vrr_allowed_;
+  /* VRR_ENABLED as committed, for the vsync thread (#681). */
+  std::shared_ptr<std::atomic<bool>> vrr_active_ =
+      std::make_shared<std::atomic<bool>>(false);
   DstRectInfo whole_display_rect_{};
 
   void CleanFailedCommit();
@@ -158,7 +163,7 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
   bool SetVrrIfNeeded(const ModeAndVrr &plan, AtomicRequest &request);
   void TurnVrrOffAlone(const AtomicCommitArgs &args);
   void FollowVrrSwitch(const AtomicCommitArgs &args);
-  void LogVrrChange(std::optional<bool> before, std::optional<bool> after);
+  void NoteVrrChange(std::optional<bool> before, std::optional<bool> after);
   bool SetColorSpaceIfNeeded(const AtomicCommitArgs &args,
                              AtomicRequest &request);
   bool SetContentTypeIfNeeded(const AtomicCommitArgs &args,

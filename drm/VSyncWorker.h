@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -73,9 +74,12 @@ class VSyncWorker {
   bool ShouldEnable() const REQUIRES(mutex_);
 
   void UpdateLastVsyncTimeWithPresentTime() REQUIRES(mutex_);
+  bool IsVrrActive() const;
 
   SharedFd drm_fd_;
   uint32_t high_crtc_ = 0;
+  /* VRR_ENABLED of the CRTC as committed (#681); null without VRR. */
+  std::shared_ptr<const std::atomic<bool>> vrr_active_;
 
   bool enabled_ GUARDED_BY(mutex_) = false;
   bool thread_exit_ GUARDED_BY(mutex_) = false;

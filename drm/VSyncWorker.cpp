@@ -25,6 +25,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "drm/DrmAtomicCommitSink.h"
 #include "drm/DrmCrtc.h"
 #include "drm/DrmDevice.h"
 #include "drm/DrmDisplayPipeline.h"
@@ -72,6 +73,9 @@ auto VSyncWorker::CreateInstance(std::shared_ptr<DrmDisplayPipeline> &pipe)
     vsw->high_crtc_ = pipe->crtc->Get()->GetIndexInResArray()
                       << DRM_VBLANK_HIGH_CRTC_SHIFT;
     vsw->drm_fd_ = pipe->device->GetFd();
+    if (pipe->atomic_commit_sink) {
+      vsw->vrr_active_ = pipe->atomic_commit_sink->GetVrrActiveFlag();
+    }
   }
 
   vsw->vswt_ = std::thread(&VSyncWorker::ThreadFn, vsw.get());
@@ -119,8 +123,26 @@ uint32_t VSyncWorker::GetLastVsyncTimestamp() {
   return last_timestamp_is_fresh_ ? last_timestamp_.value_or(0) : 0;
 }
 
+/*
+ * While VRR is on the panel refreshes when a frame is ready, between the mode's
+ * rate and the slowest one it takes: its vblanks come at uneven times. Passed
+ * on to SurfaceFlinger, they never fit a model of the mode's period, so it kept
+ * asking for more (hwVsyncState=Enabled, mMoreSamplesNeeded=1) and this thread
+ * waited on every vblank for as long as the screen was on. The vblank
+ * interrupt never went off, and amdgpu never let the panel refresh itself
+ * (Panel Replay residency 0 on a ROG Flow Z13, #681), nor the display engine
+ * idle. With VRR on, the vsync events are the mode's period in phase with the
+ * last one sent, which SurfaceFlinger takes in a few samples before it turns
+ * them off again; the panel still shows each frame when it is ready.
+ */
+bool VSyncWorker::IsVrrActive() const {
+  return vrr_active_ && vrr_active_->load();
+}
+
 void VSyncWorker::UpdateLastVsyncTimeWithPresentTime() {
-  if (enabled_) {
+  /* Present times under VRR are as uneven as its vblanks: the phase stays the
+   * one the vsync events had. */
+  if (enabled_ || IsVrrActive()) {
     last_present_fence_.reset();
     return;
   }
@@ -236,7 +258,7 @@ void VSyncWorker::ThreadFn() {
     int64_t timestamp = 0;
     drmVBlank vblank{};
 
-    if (drm_fd_) {
+    if (drm_fd_ && !IsVrrActive()) {
       vblank.request.type = (drmVBlankSeqType)(DRM_VBLANK_RELATIVE |
                                                (high_crtc_ &
                                                 DRM_VBLANK_HIGH_CRTC_MASK));

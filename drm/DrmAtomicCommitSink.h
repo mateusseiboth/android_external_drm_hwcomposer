@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -85,6 +86,13 @@ class DrmAtomicCommitSink {
       AtomicCommitArgs &args) = 0;
   virtual bool IsActive() const = 0;
   virtual void WaitLastFrame() = 0;
+
+  /* True while the CRTC runs with VRR_ENABLED on, as last committed (#681).
+   * Null where the sink never turns VRR on. */
+  virtual auto GetVrrActiveFlag() const
+      -> std::shared_ptr<const std::atomic<bool>> {
+    return nullptr;
+  }
 };
 
 }  // namespace android::drm_hwcomposer
