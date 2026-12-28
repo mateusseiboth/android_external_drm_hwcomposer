@@ -404,6 +404,9 @@ bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
     if (vrr_capable_) {
       Properties::SetVrrCapableSeen();
     }
+    /* A new mode or sink: whether VRR goes on without a modeset is tested
+     * again, see CanTurnVrrOnAlone(). */
+    vrr_needs_modeset_ = false;
   }
   if (args.display_mode) {
     const auto &mode = *args.display_mode;
@@ -416,9 +419,13 @@ bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
     constexpr float kSameRateHz = 0.5F;
     vrr_mode_is_fastest_ = mode.GetVRefresh() + kSameRateHz >= fastest;
   }
-  const bool enabled = !ChangesCrtc(args) && vrr_capable_ &&
-                       vrr_mode_is_fastest_ && Properties::IsVrrAllowed();
+  bool enabled = !ChangesCrtc(args) && vrr_capable_ && vrr_mode_is_fastest_ &&
+                 !vrr_needs_modeset_ && Properties::IsVrrAllowed();
   auto &committed = request.new_frame_state.vrr_enabled;
+  if (enabled && !committed.value_or(false) && !CanTurnVrrOnAlone()) {
+    vrr_needs_modeset_ = true;
+    enabled = false;
+  }
   if (committed && *committed == enabled) {
     return true;
   }
@@ -428,6 +435,41 @@ bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
   }
   committed = enabled;
   return true;
+}
+
+/*
+ * Whether the driver turns VRR on in a commit without a modeset (#661). A test
+ * commit with VRR_ENABLED alone, before the frame that would turn it on. i915
+ * refused it with EINVAL on the eDP panel of a ThinkPad P14s Gen 6 (Arrow
+ * Lake, display version 14): there VRR turns PSR off, which changes the pipe's
+ * set context latency (Wa_14015401596), and a fastset cannot change that. The
+ * frame that turned VRR on then went through the modeset fallback, and the
+ * next change between 60 and 120 Hz turned it off through the seamless
+ * fallback: two full modesets, the panel black for a second or more each time
+ * typing woke SurfaceFlinger from its idle rate. VRR then stays off until the
+ * next mode set, and the rate changes stay seamless. amdgpu turns VRR on in a
+ * page flip.
+ */
+bool DrmAtomicStateManager::CanTurnVrrOnAlone() {
+  auto *crtc = pipe_->crtc->Get();
+  auto property_set = MakeDrmModeAtomicReqUnique();
+  if (!property_set ||
+      !crtc->GetVrrEnabledProperty().AtomicSet(*property_set, 1)) {
+    return false;
+  }
+  auto *drm = pipe_->device;
+  if (drmModeAtomicCommit(*drm->GetFd(), property_set.get(),
+                          DRM_MODE_ATOMIC_TEST_ONLY, drm) == 0) {
+    return true;
+  }
+  const int refused_errno = errno;
+  static std::atomic<uint32_t> refusals;
+  const uint32_t count = ++refusals;
+  ALOGI_IF(IsLogDue(count),
+           "VRR stays off on %s: the driver needs a modeset to turn it on "
+           "(errno %d, %u times)",
+           pipe_->connector->Get()->GetName().c_str(), refused_errno, count);
+  return false;
 }
 
 /*

@@ -128,6 +128,8 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
    * app asks for a rate). */
   bool vrr_capable_{};
   bool vrr_mode_is_fastest_{};
+  /* The driver refused VRR without a modeset since the last mode set (#661). */
+  bool vrr_needs_modeset_{};
   DstRectInfo whole_display_rect_{};
 
   void CleanFailedCommit();
@@ -140,6 +142,7 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
   bool SetCtmIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
   bool SetVrrIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
   bool TurnVrrOffAlone(const AtomicCommitArgs &args);
+  bool CanTurnVrrOnAlone();
   void LogVrrChange(std::optional<bool> before, std::optional<bool> after);
   bool SetColorSpaceIfNeeded(const AtomicCommitArgs &args,
                              AtomicRequest &request);
