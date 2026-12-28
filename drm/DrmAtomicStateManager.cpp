@@ -63,6 +63,12 @@ static auto ChangesCrtc(const AtomicCommitArgs &args) -> bool {
   return args.display_mode.has_value() || args.power_mode.has_value();
 }
 
+/* Both set and the same timing (#661). */
+static auto SameMode(const std::optional<DrmMode> &a,
+                     const std::optional<DrmMode> &b) -> bool {
+  return a && b && *a == b->GetRawMode();
+}
+
 auto DrmAtomicStateManager::CreateInstance(DrmDisplayPipeline *pipe)
     -> std::unique_ptr<DrmAtomicStateManager> {
   auto dasm = std::unique_ptr<DrmAtomicStateManager>(
@@ -136,6 +142,19 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
     args.power_mode = HwcDisplay::PowerMode::kOn;
   }
 
+  if (!test_only) {
+    WaitLastFrame();
+    /* Both commit before the request is built, which starts from what they
+     * leave committed (#486, #661). */
+    TurnVrrOffAlone(args);
+    FollowVrrSwitch(args);
+    /* Another mode family: VRR gets a new try where it was refused. */
+    if (args.display_mode && !args.seamless &&
+        !SameMode(args.vrr_mode, committed_frame_state_.vrr_mode)) {
+      vrr_refused_ = false;
+    }
+  }
+
   auto atomic_request = GetAtomicModeReqForArgs(args);
   if (!atomic_request) {
     ALOGE("Failed to get property set");
@@ -183,12 +202,6 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
     return err == 0 ? std::make_optional<AtomicCommitResult>() : std::nullopt;
   }
 
-  WaitLastFrame();
-
-  if (TurnVrrOffAlone(args)) {
-    atomic_request->new_frame_state.vrr_enabled = false;
-  }
-
   bool nonblock = !args.blocking && !args.power_mode;
 
   flags |= nonblock ? DRM_MODE_ATOMIC_NONBLOCK : 0U;
@@ -222,6 +235,21 @@ std::optional<AtomicCommitResult> DrmAtomicStateManager::CommitFrame(
 
     err = drmModeAtomicCommit(*drm->GetFd(), atomic_request->property_set.get(),
                               flags | DRM_MODE_ATOMIC_ALLOW_MODESET, drm);
+  }
+
+  /* A driver that refuses VRR even within a mode set gets the same mode set
+   * with VRR off, the fallback for it (#661). */
+  if (err != 0 && modeset &&
+      atomic_request->new_frame_state.vrr_enabled.value_or(false)) {
+    ALOGW("Mode set with VRR on refused on %s (errno %d): VRR stays off",
+          pipe_->connector->Get()->GetName().c_str(), errno);
+    vrr_refused_ = true;
+    atomic_request = GetAtomicModeReqForArgs(args);
+    if (!atomic_request) {
+      return std::nullopt;
+    }
+    err = drmModeAtomicCommit(*drm->GetFd(), atomic_request->property_set.get(),
+                              flags, drm);
   }
 
   if (err != 0) {
@@ -349,14 +377,99 @@ bool DrmAtomicStateManager::SetActiveIfNeeded(const AtomicCommitArgs &args,
   return true;
 }
 
-bool DrmAtomicStateManager::SetDisplayModeIfNeeded(const AtomicCommitArgs &args,
-                                                   AtomicRequest &request) {
+/*
+ * Variable refresh (#351, #661) on a sink that can vary it (vrr_capable).
+ *
+ * VRR_ENABLED changes only in a commit that sets a mode or turns the CRTC on
+ * or off, the way ChromeOS sets it, never in a page flip. i915 counts every
+ * change of it as a mode change (intel_vrr_check_modeset), and a fastset can
+ * take it only where nothing else moves: on the eDP panel of a ThinkPad P14s
+ * Gen 6 (Arrow Lake, display version 14) VRR turns PSR off, which changes the
+ * pipe's set context latency (Wa_14015401596), so VRR on or off needed a full
+ * modeset there. Toggled around each change between 60 and 120 Hz, that was
+ * two modesets, the panel black for a second or more each time typing woke
+ * SurfaceFlinger from its idle rate.
+ *
+ * A mode set with VRR wanted runs the config group's fastest mode of that
+ * size (args.vrr_mode) with VRR on in the same commit. While VRR is on, a
+ * seamless change within that group sets no mode: KMS keeps the fastest mode,
+ * SurfaceFlinger paces its frames at the rate it picked, and the panel
+ * refreshes when a frame is ready. A rate change is then frame pacing alone,
+ * on every driver, and amdgpu's freesync_video rates for a video are paced the
+ * same way instead of turning VRR off.
+ *
+ * Off with vendor.hwc.drm.vrr=0 or persist.sys.pc.display.vrr=false
+ * (Settings), see FollowVrrSwitch(). A driver that refuses VRR even within a
+ * mode set gets the same mode set with VRR off, and VRR stays off until the
+ * switch or the mode changes.
+ */
+bool DrmAtomicStateManager::WantsVrr(const KmsState &state) const {
+  return state.vrr_capable && state.vrr_mode && state.requested_mode &&
+         state.vrr_mode->SameSize(*state.requested_mode) && !vrr_refused_ &&
+         Properties::IsVrrAllowed();
+}
+
+auto DrmAtomicStateManager::PlanModeAndVrr(const AtomicCommitArgs &args,
+                                           KmsState &state) const
+    -> ModeAndVrr {
+  ModeAndVrr plan;
+  const bool has_vrr = static_cast<bool>(
+      pipe_->crtc->Get()->GetVrrEnabledProperty());
+  if (args.display_mode) {
+    state.requested_mode = args.display_mode;
+    state.vrr_mode = args.vrr_mode;
+    /* vrr_capable comes from the EDID of the sink plugged in now. */
+    state.vrr_capable = has_vrr && pipe_->connector->Get()->IsVrrCapable();
+    if (state.vrr_capable) {
+      Properties::SetVrrCapableSeen();
+    }
+  }
+  if (args.power_mode == HwcDisplay::PowerMode::kOff) {
+    if (has_vrr) {
+      plan.vrr = false;
+    }
+    return plan;
+  }
+  const bool full = (args.display_mode && !args.seamless) ||
+                    args.power_mode == HwcDisplay::PowerMode::kOn;
+  if (full) {
+    const bool vrr = has_vrr && WantsVrr(state);
+    const auto &mode = vrr ? state.vrr_mode : state.requested_mode;
+    if (args.display_mode || !SameMode(mode, state.kms_mode)) {
+      plan.mode = mode;
+    }
+    if (has_vrr) {
+      plan.vrr = vrr;
+    }
+    return plan;
+  }
   if (!args.display_mode) {
+    return plan;
+  }
+  /* A seamless change while VRR is on: within the group of the mode KMS runs,
+   * KMS keeps it and only the frame pacing changes. */
+  const bool vrr_on = state.vrr_enabled.value_or(false);
+  if (vrr_on && SameMode(state.vrr_mode, state.kms_mode)) {
+    return plan;
+  }
+  plan.mode = args.display_mode;
+  /* Out of that group VRR cannot stay on: the commit fails as a seamless one
+   * on a driver that needs a modeset for it, and the seamless fallback below
+   * makes it a mode set. */
+  if (vrr_on) {
+    plan.vrr = false;
+  }
+  return plan;
+}
+
+bool DrmAtomicStateManager::SetDisplayModeIfNeeded(const ModeAndVrr &plan,
+                                                   AtomicRequest &request) {
+  if (!plan.mode) {
     return true;
   }
 
   auto *drm = pipe_->device;
-  auto mode_blob = args.display_mode.value().CreateModeBlob(*drm);
+  auto mode_blob = plan.mode->CreateModeBlob(*drm);
 
   if (!mode_blob) {
     ALOGE("Failed to create mode_blob");
@@ -368,118 +481,28 @@ bool DrmAtomicStateManager::SetDisplayModeIfNeeded(const AtomicCommitArgs &args,
     return false;
   }
   request.used_kms_objects.blobs.emplace_back(std::move(mode_blob));
+  request.new_frame_state.kms_mode = plan.mode;
   return true;
 }
 
-/*
- * Variable refresh (#351) on a sink that can vary it (vrr_capable), while the
- * mode is the fastest of its size: SurfaceFlinger then has no rate to keep, and
- * the panel refreshes when a frame is ready (48 to 180 Hz on a ROG Flow Z13).
- * A slower mode is a rate SurfaceFlinger chose for a video, and with
- * amdgpu.freesync_video those modes are the same timing with a longer vertical
- * blank: VRR stays off and the mode keeps its exact rate. Off with
- * vendor.hwc.drm.vrr=0 or persist.sys.pc.display.vrr=false (Settings).
- *
- * A commit that sets a mode or turns the CRTC on or off leaves VRR off, and the
- * next frame turns it on (#486). amdgpu takes what VRR needs while it is on (a
- * vblank reference, Panel Replay held off) only when VRR goes from off to on
- * on a lit CRTC, for the display stream it has then. Kept on across a modeset,
- * the new stream had VRR with Panel Replay allowed. Kept on across screen off
- * and suspend, amdgpu replayed the off to on step at resume on the dark CRTC
- * (its WARN in amdgpu_dm_handle_vrr_transition, once per resume), and the
- * screen came back with VRR on for a stream amdgpu never set up for it, with
- * Panel Replay not held off: the panel lagged badly after a suspend. VRR also
- * goes off in a commit of its own before such a commit, see TurnVrrOffAlone().
- */
-bool DrmAtomicStateManager::SetVrrIfNeeded(const AtomicCommitArgs &args,
+bool DrmAtomicStateManager::SetVrrIfNeeded(const ModeAndVrr &plan,
                                            AtomicRequest &request) {
-  auto *crtc = pipe_->crtc->Get();
-  if (!crtc->GetVrrEnabledProperty()) {
+  if (!plan.vrr) {
     return true;
   }
-  /* vrr_capable comes from the EDID of the sink plugged in now: read again at
-   * every mode set and whenever the screen turns on. */
-  if (args.display_mode || args.power_mode == HwcDisplay::PowerMode::kOn) {
-    vrr_capable_ = pipe_->connector->Get()->IsVrrCapable();
-    if (vrr_capable_) {
-      Properties::SetVrrCapableSeen();
-    }
-    /* A new mode or sink: whether VRR goes on without a modeset is tested
-     * again, see CanTurnVrrOnAlone(). */
-    vrr_needs_modeset_ = false;
-  }
-  if (args.display_mode) {
-    const auto &mode = *args.display_mode;
-    float fastest = 0.0F;
-    for (const auto &other : pipe_->connector->Get()->GetModes()) {
-      if (other.SameSize(mode)) {
-        fastest = std::max(fastest, other.GetVRefresh());
-      }
-    }
-    constexpr float kSameRateHz = 0.5F;
-    vrr_mode_is_fastest_ = mode.GetVRefresh() + kSameRateHz >= fastest;
-  }
-  bool enabled = !ChangesCrtc(args) && vrr_capable_ && vrr_mode_is_fastest_ &&
-                 !vrr_needs_modeset_ && Properties::IsVrrAllowed();
   auto &committed = request.new_frame_state.vrr_enabled;
-  if (enabled && !committed.value_or(false) && !CanTurnVrrOnAlone()) {
-    vrr_needs_modeset_ = true;
-    enabled = false;
-  }
-  if (committed && *committed == enabled) {
+  if (committed && *committed == *plan.vrr) {
     return true;
   }
-  if (!crtc->GetVrrEnabledProperty().AtomicSet(*request.property_set,
-                                               enabled ? 1 : 0)) {
+  if (!pipe_->crtc->Get()
+           ->GetVrrEnabledProperty()
+           .AtomicSet(*request.property_set, *plan.vrr ? 1 : 0)) {
     return false;
   }
-  committed = enabled;
+  committed = plan.vrr;
   return true;
 }
 
-/*
- * Whether the driver turns VRR on in a commit without a modeset (#661). A test
- * commit with VRR_ENABLED alone, before the frame that would turn it on. i915
- * refused it with EINVAL on the eDP panel of a ThinkPad P14s Gen 6 (Arrow
- * Lake, display version 14): there VRR turns PSR off, which changes the pipe's
- * set context latency (Wa_14015401596), and a fastset cannot change that. The
- * frame that turned VRR on then went through the modeset fallback, and the
- * next change between 60 and 120 Hz turned it off through the seamless
- * fallback: two full modesets, the panel black for a second or more each time
- * typing woke SurfaceFlinger from its idle rate. VRR then stays off until the
- * next mode set, and the rate changes stay seamless. amdgpu turns VRR on in a
- * page flip.
- */
-bool DrmAtomicStateManager::CanTurnVrrOnAlone() {
-  auto *crtc = pipe_->crtc->Get();
-  auto property_set = MakeDrmModeAtomicReqUnique();
-  if (!property_set ||
-      !crtc->GetVrrEnabledProperty().AtomicSet(*property_set, 1)) {
-    return false;
-  }
-  auto *drm = pipe_->device;
-  if (drmModeAtomicCommit(*drm->GetFd(), property_set.get(),
-                          DRM_MODE_ATOMIC_TEST_ONLY, drm) == 0) {
-    return true;
-  }
-  const int refused_errno = errno;
-  static std::atomic<uint32_t> refusals;
-  const uint32_t count = ++refusals;
-  ALOGI_IF(IsLogDue(count),
-           "VRR stays off on %s: the driver needs a modeset to turn it on "
-           "(errno %d, %u times)",
-           pipe_->connector->Get()->GetName().c_str(), refused_errno, count);
-  return false;
-}
-
-/*
- * Before a commit that sets a mode or turns the CRTC off, VRR goes off in a
- * blocking commit of its own while the CRTC is still lit (#486): amdgpu then
- * drops its vblank reference and the Panel Replay block of the stream it is
- * about to replace. In the same commit as the screen turning off it would not
- * count, since amdgpu keeps the VRR state of a dark CRTC as it was, and resume
- * replayed it. Returns whether VRR is now off.
- */
 /*
  * One line each time VRR_ENABLED changes on the screen (#486): a log then shows
  * whether variable refresh was on, which no other part of Android can tell,
@@ -495,26 +518,98 @@ void DrmAtomicStateManager::LogVrrChange(std::optional<bool> before,
         pipe_->connector->Get()->GetName().c_str());
 }
 
-bool DrmAtomicStateManager::TurnVrrOffAlone(const AtomicCommitArgs &args) {
+/*
+ * Before a mode set or the screen turning off, VRR goes off in a blocking
+ * commit of its own while the CRTC is still lit, where the driver takes that
+ * without a modeset (#486). amdgpu then drops its vblank reference and the
+ * Panel Replay block of the stream it is about to replace, and sets them up
+ * again for the new stream when the mode set turns VRR back on: its commit
+ * tail turns the new stream's vblank on (manage_dm_interrupts) right before
+ * it handles the VRR off to on step. Kept on across the mode set, the new
+ * stream had VRR with Panel Replay allowed and lagged badly. In the same
+ * commit as the screen turning off it would not count, since amdgpu keeps the
+ * VRR state of a dark CRTC as it was, and resume replayed it. A driver that
+ * needs a modeset for it (i915, #661) gets the change within the mode set
+ * itself.
+ */
+void DrmAtomicStateManager::TurnVrrOffAlone(const AtomicCommitArgs &args) {
   auto *crtc = pipe_->crtc->Get();
-  if (!ChangesCrtc(args) || !crtc->GetVrrEnabledProperty() ||
+  const bool full = (args.display_mode && !args.seamless) ||
+                    args.power_mode.has_value();
+  if (!full || !crtc->GetVrrEnabledProperty() ||
       !committed_frame_state_.crtc_active_state ||
       !committed_frame_state_.vrr_enabled.value_or(false)) {
-    return false;
+    return;
   }
   auto property_set = MakeDrmModeAtomicReqUnique();
   if (!property_set ||
       !crtc->GetVrrEnabledProperty().AtomicSet(*property_set, 0)) {
-    return false;
+    return;
   }
   auto *drm = pipe_->device;
   if (drmModeAtomicCommit(*drm->GetFd(), property_set.get(), 0, drm) != 0) {
-    ALOGW("Failed to turn VRR off before the mode set: errno %d", errno);
-    return false;
+    const int refused_errno = errno;
+    static std::atomic<uint32_t> refusals;
+    const uint32_t count = ++refusals;
+    ALOGI_IF(IsLogDue(count),
+             "VRR goes off within the mode set on %s: the driver needs a "
+             "modeset for it (errno %d, %u times)",
+             pipe_->connector->Get()->GetName().c_str(), refused_errno, count);
+    return;
   }
   LogVrrChange(committed_frame_state_.vrr_enabled, false);
   committed_frame_state_.vrr_enabled = false;
-  return true;
+}
+
+/*
+ * The Settings switch (or vendor.hwc.drm.vrr) changed while the screen is on:
+ * a blocking commit allowing a modeset turns VRR on or off, with the mode KMS
+ * then runs (#661). Off, that is the rate SurfaceFlinger picked. It is the
+ * only change of VRR outside a mode set the screen asked for, and it comes
+ * from the person, once.
+ */
+void DrmAtomicStateManager::FollowVrrSwitch(const AtomicCommitArgs &args) {
+  const bool allowed = Properties::IsVrrAllowed();
+  const bool changed = vrr_allowed_.has_value() && *vrr_allowed_ != allowed;
+  vrr_allowed_ = allowed;
+  auto *crtc = pipe_->crtc->Get();
+  if (!changed || ChangesCrtc(args) || !crtc->GetVrrEnabledProperty() ||
+      !committed_frame_state_.crtc_active_state) {
+    return;
+  }
+  vrr_refused_ = false;
+  auto &state = committed_frame_state_;
+  const bool vrr = WantsVrr(state);
+  if (vrr == state.vrr_enabled.value_or(false)) {
+    return;
+  }
+  const auto &mode = vrr ? state.vrr_mode : state.requested_mode;
+  auto property_set = MakeDrmModeAtomicReqUnique();
+  if (!property_set ||
+      !crtc->GetVrrEnabledProperty().AtomicSet(*property_set, vrr ? 1 : 0)) {
+    return;
+  }
+  auto *drm = pipe_->device;
+  DrmModeUserPropertyBlobUnique mode_blob;
+  if (mode && !SameMode(mode, state.kms_mode)) {
+    mode_blob = mode->CreateModeBlob(*drm);
+    if (!mode_blob ||
+        !crtc->GetModeProperty().AtomicSet(*property_set, *mode_blob)) {
+      return;
+    }
+  }
+  if (drmModeAtomicCommit(*drm->GetFd(), property_set.get(),
+                          DRM_MODE_ATOMIC_ALLOW_MODESET, drm) != 0) {
+    ALOGW("VRR %s on %s refused: errno %d", vrr ? "on" : "off",
+          pipe_->connector->Get()->GetName().c_str(), errno);
+    vrr_refused_ = vrr;
+    return;
+  }
+  LogVrrChange(state.vrr_enabled, vrr);
+  state.vrr_enabled = vrr;
+  if (mode_blob) {
+    state.kms_mode = mode;
+  }
 }
 
 bool DrmAtomicStateManager::SetCtmIfNeeded(const AtomicCommitArgs &args,
@@ -769,7 +864,8 @@ DrmAtomicStateManager::GetAtomicModeReqForArgs(AtomicCommitArgs &args) {
     return nullptr;
   }
 
-  if (!SetDisplayModeIfNeeded(args, *atomic_request)) {
+  const ModeAndVrr plan = PlanModeAndVrr(args, atomic_request->new_frame_state);
+  if (!SetDisplayModeIfNeeded(plan, *atomic_request)) {
     ALOGE("Failed to set display mode");
     return nullptr;
   }
@@ -779,7 +875,7 @@ DrmAtomicStateManager::GetAtomicModeReqForArgs(AtomicCommitArgs &args) {
     return nullptr;
   }
 
-  if (!SetVrrIfNeeded(args, *atomic_request)) {
+  if (!SetVrrIfNeeded(plan, *atomic_request)) {
     ALOGE("Failed to set VRR_ENABLED");
     return nullptr;
   }

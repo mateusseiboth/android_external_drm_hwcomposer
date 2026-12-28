@@ -81,6 +81,21 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
 
     /* VRR_ENABLED as committed, to set it only when it changes */
     std::optional<bool> vrr_enabled;
+
+    /* MODE_ID as committed. While VRR is on it is vrr_mode, whichever rate of
+     * that config group SurfaceFlinger runs (#661). */
+    std::optional<DrmMode> kms_mode;
+    /* The mode SurfaceFlinger asked for last, and where VRR runs for it. */
+    std::optional<DrmMode> requested_mode;
+    std::optional<DrmMode> vrr_mode;
+    /* vrr_capable of the sink, read again at every mode set. */
+    bool vrr_capable{};
+  };
+
+  /* What a commit does to MODE_ID and VRR_ENABLED (#661). */
+  struct ModeAndVrr {
+    std::optional<DrmMode> mode;
+    std::optional<bool> vrr;
   };
 
   // State for a pending atomic request. Includes the pending kms objects and
@@ -123,13 +138,11 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
   // reflect the current state of DRM for the display.
   KmsState committed_frame_state_;
 
-  /* Read when a mode is set: whether the sink can vary its refresh, and whether
-   * the mode is the fastest of its size (the one SurfaceFlinger runs when no
-   * app asks for a rate). */
-  bool vrr_capable_{};
-  bool vrr_mode_is_fastest_{};
-  /* The driver refused VRR without a modeset since the last mode set (#661). */
-  bool vrr_needs_modeset_{};
+  /* The driver refused VRR even within a mode set: it stays off until the
+   * Settings switch or the mode changes (#661). */
+  bool vrr_refused_{};
+  /* The Settings switch as last seen, to follow its changes (#661). */
+  std::optional<bool> vrr_allowed_;
   DstRectInfo whole_display_rect_{};
 
   void CleanFailedCommit();
@@ -137,12 +150,14 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
                                  AtomicRequest &request);
   bool SetOutputFence(AtomicRequest &request);
   bool SetActiveIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
-  bool SetDisplayModeIfNeeded(const AtomicCommitArgs &args,
-                              AtomicRequest &request);
+  auto PlanModeAndVrr(const AtomicCommitArgs &args, KmsState &state) const
+      -> ModeAndVrr;
+  bool WantsVrr(const KmsState &state) const;
+  bool SetDisplayModeIfNeeded(const ModeAndVrr &plan, AtomicRequest &request);
   bool SetCtmIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
-  bool SetVrrIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
-  bool TurnVrrOffAlone(const AtomicCommitArgs &args);
-  bool CanTurnVrrOnAlone();
+  bool SetVrrIfNeeded(const ModeAndVrr &plan, AtomicRequest &request);
+  void TurnVrrOffAlone(const AtomicCommitArgs &args);
+  void FollowVrrSwitch(const AtomicCommitArgs &args);
   void LogVrrChange(std::optional<bool> before, std::optional<bool> after);
   bool SetColorSpaceIfNeeded(const AtomicCommitArgs &args,
                              AtomicRequest &request);

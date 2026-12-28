@@ -46,6 +46,11 @@ struct AtomicCommitArgs {
   bool teardown = false;
   bool seamless = false;
   std::optional<DrmMode> display_mode;
+  /* With display_mode: the mode KMS runs while variable refresh is on, the
+   * fastest mode of display_mode's size when it is in the same config group
+   * (#661). Within that group a rate change is then frame pacing, not a mode
+   * set. None where VRR must stay off for display_mode. */
+  std::optional<DrmMode> vrr_mode;
   std::optional<HwcDisplay::PowerMode> power_mode;
   std::shared_ptr<LayerToPlaneJoiningPlan> composition;
   std::shared_ptr<HalColorTransforMatrix> color_matrix;

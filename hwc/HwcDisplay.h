@@ -365,6 +365,10 @@ class HwcDisplay : public ICompositorDisplay {
   // transitions and update the config groups.
   void SetConfigGroupsForActiveConfig();
 
+  auto GetVrrMode(const HwcDisplayConfig &config) const
+      -> std::optional<DrmMode>;
+  void SetVrrModeAfterGroups();
+
   void SetColorMatrixToIdentity();
 
   bool Init();
@@ -384,6 +388,9 @@ class HwcDisplay : public ICompositorDisplay {
   DrmHwc *const hwc_;
 
   EdidWrapperUnique edid_wrapper_ = std::make_unique<EdidWrapper>();
+
+  /* The config groups are final, see GetVrrMode() (#661). */
+  bool config_groups_ready_{};
 
   int64_t staged_mode_change_time_{};
   std::optional<ConfigId> staged_mode_config_id_{};

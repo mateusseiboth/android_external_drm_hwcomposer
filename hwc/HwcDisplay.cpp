@@ -821,6 +821,9 @@ bool HwcDisplay::Init() {
     return false;
   }
 
+  /* No VRR until the config groups are known: the seamless tests that make
+   * them run with VRR off (#661). */
+  config_groups_ready_ = false;
   if (SetConfig(configs_.preferred_config_id) !=
       HwcDisplay::ConfigError::kNone) {
     return false;
@@ -838,7 +841,60 @@ bool HwcDisplay::Init() {
   if (connector->IsInternal() && !connector->IsVirtual()) {
     SetConfigGroupsForActiveConfig();
   }
+  config_groups_ready_ = true;
+  SetVrrModeAfterGroups();
   return true;
+}
+
+/*
+ * Where variable refresh runs for a config (#661): the fastest mode of its
+ * size, when that mode is in the config's group, so SurfaceFlinger moves
+ * between them seamlessly. KMS then keeps that mode with VRR on, and a rate
+ * SurfaceFlinger picks within the group is frame pacing. None when the fastest
+ * mode of that size is in another group: a slower mode there is a rate picked
+ * through a full mode set, and it keeps its exact timing with VRR off.
+ */
+auto HwcDisplay::GetVrrMode(const HwcDisplayConfig &config) const
+    -> std::optional<DrmMode> {
+  if (!config_groups_ready_ || config.IsInterlaced()) {
+    return std::nullopt;
+  }
+  float fastest_hz = 0.0F;
+  for (const auto &[id, other] : configs_.hwc_configs) {
+    if (!other.disabled && !other.IsInterlaced() &&
+        other.mode.SameSize(config.mode)) {
+      fastest_hz = std::max(fastest_hz, other.mode.GetVRefresh());
+    }
+  }
+  constexpr float kSameRateHz = 0.5F;
+  for (const auto &[id, other] : configs_.hwc_configs) {
+    if (!other.disabled && !other.IsInterlaced() &&
+        other.group_id == config.group_id && other.mode.SameSize(config.mode) &&
+        other.mode.GetVRefresh() + kSameRateHz >= fastest_hz) {
+      return other.mode;
+    }
+  }
+  return std::nullopt;
+}
+
+/*
+ * The first mode set ran before the config groups were known, with VRR off.
+ * Where the sink can vary its refresh and the switch allows it, the same
+ * config is set again: KMS takes the group's fastest mode with VRR on in that
+ * commit (#661). amdgpu takes it without a modeset, the mode being the same.
+ */
+void HwcDisplay::SetVrrModeAfterGroups() {
+  const auto *config = GetCurrentConfig();
+  if (config == nullptr || !GetVrrMode(*config) ||
+      !GetPipe().crtc->Get()->GetVrrEnabledProperty() ||
+      !GetPipe().connector->Get()->IsVrrCapable() ||
+      !Properties::IsVrrAllowed()) {
+    return;
+  }
+  if (SetConfig(config->id) != ConfigError::kNone) {
+    ALOGW("Display %d: setting its config again with VRR failed",
+          static_cast<int>(handle_));
+  }
 }
 
 std::optional<PanelOrientation> HwcDisplay::getDisplayPhysicalOrientation()
@@ -1004,6 +1060,7 @@ AtomicCommitArgs HwcDisplay::CreateModesetCommit(
   }
 
   args.display_mode = config->mode;
+  args.vrr_mode = GetVrrMode(*config);
   args.power_mode = PowerMode::kOn;
   args.composition = LayerToPlaneJoiningPlan::
       CreateLayerToPlaneJoiningPlan(GetPipe(), std::move(composition_layers));
@@ -1127,6 +1184,7 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
     }
 
     a_args.display_mode = staged_config->mode;
+    a_args.vrr_mode = GetVrrMode(*staged_config);
     a_args.seamless = true;
   }
 
