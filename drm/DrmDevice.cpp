@@ -303,9 +303,10 @@ auto DrmDevice::Init(const char *path) -> int {
    * copies frames. */
   struct stat card{};
   const auto panel_gpu = FindPanelGpu();
-  const auto device = fstat(*GetFd(), &card) == 0 ? GetSysfsDevice(card.st_rdev)
-                                                  : std::string();
-  is_render_gpu_ = panel_gpu.empty() || device.empty() || device == panel_gpu;
+  sysfs_path_ = fstat(*GetFd(), &card) == 0 ? GetSysfsDevice(card.st_rdev)
+                                            : std::string();
+  is_render_gpu_ = panel_gpu.empty() || sysfs_path_.empty() ||
+                   sysfs_path_ == panel_gpu;
   ALOGI_IF(!is_render_gpu_, "%s is not on the GPU of the panel (%s)", path,
            panel_gpu.c_str());
 

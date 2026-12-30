@@ -51,6 +51,7 @@
 #include "utils/ColorUtil.h"
 #include "utils/EdidWrapper.h"
 #include "utils/SysfsBacklightController.h"
+#include "utils/backlight_rank.h"
 #include "utils/log.h"
 #include "utils/properties.h"
 
@@ -774,16 +775,18 @@ bool HwcDisplay::Init() {
     // the internal connector only: an external monitor (HDMI, DisplayPort) that
     // took it too made every brightness and power change of the monitor set the
     // panel's backlight, with a state of its own, and the panel flickered.
+    // The panel's own is the one of the GPU that drives it (#682).
     auto backlights = pipeline_->connector->Get()->IsInternal()
-                          ? SysfsBacklightController::EnumerateBacklights()
-                          : std::set<std::string>();
-    for (const auto &name : backlights) {
-      // TODO(seanpaul): logic to associate backlight with connector
+                          ? RankBacklights("/sys/class/backlight",
+                                           pipeline_->device->GetSysfsPath())
+                          : std::vector<RankedBacklight>();
+    for (const auto &backlight : backlights) {
       backlight_controller_ = SysfsBacklightController::CreateInstanceFromName(
-          name);
+          backlight.name);
       if (backlight_controller_) {
-        ALOGI("Associated backlight %s with display %d", name.c_str(),
-              static_cast<int>(handle_));
+        ALOGI("Associated backlight %s with display %d (%s)",
+              backlight.name.c_str(), static_cast<int>(handle_),
+              backlight.reason.c_str());
         break;
       }
     }
