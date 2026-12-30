@@ -27,6 +27,7 @@
 #include "drm/DrmDisplayPipeline.h"
 #include "drm/DrmProperty.h"
 #include "drm/DrmUnique.h"
+#include "utils/plane_zpos.h"
 
 namespace android::drm_hwcomposer {
 
@@ -85,6 +86,8 @@ class DrmPlane : public PipelineBindable<DrmPlane> {
   auto &GetZPosProperty() const {
     return zpos_property_;
   }
+  /* The zpos values the plane accepts (#351). */
+  auto GetZpos() const -> PlaneZpos;
 
   auto GetId() const {
     return plane_->plane_id;

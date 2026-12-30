@@ -19,6 +19,7 @@
 #include "compositor/LayerData.h"
 #include "drm/DrmDisplayPipeline.h"
 #include "drm/DrmPlane.h"
+#include "utils/plane_zpos.h"
 
 namespace android::drm_hwcomposer {
 
@@ -30,10 +31,13 @@ auto LayerToPlaneJoiningPlan::CreateLayerToPlaneJoiningPlan(
 
   auto [avail_planes, cursor_plane] = pipe.GetUsablePlanes();
 
-  int z_pos = 0;
+  /* Absolute zpos values, each plane above the one before (#351). */
+  ZposStack zpos_stack;
   for (auto &dhl : composition) {
     std::shared_ptr<BindingOwner<DrmPlane>> plane;
-    /* Skip unsupported planes */
+    std::optional<uint64_t> z_pos;
+    /* Skip unsupported planes and planes that cannot go above the layers
+     * placed. */
     do {
       if (avail_planes.empty()) {
         return {};
@@ -41,12 +45,16 @@ auto LayerToPlaneJoiningPlan::CreateLayerToPlaneJoiningPlan(
 
       plane = *avail_planes.begin();
       avail_planes.erase(avail_planes.begin());
-    } while (!plane->Get()->IsValidForLayer(&dhl));
+      z_pos.reset();
+      if (plane->Get()->IsValidForLayer(&dhl)) {
+        z_pos = zpos_stack.Place(plane->Get()->GetZpos());
+      }
+    } while (!z_pos);
 
     LayerToPlaneJoining joining = {
         .layer = std::move(dhl),
         .plane = plane,
-        .z_pos = z_pos++,
+        .z_pos = static_cast<uint32_t>(*z_pos),
     };
 
     plan->plan.emplace_back(std::move(joining));
@@ -54,12 +62,16 @@ auto LayerToPlaneJoiningPlan::CreateLayerToPlaneJoiningPlan(
 
   // Add cursor plane last to ensure it gets highest z-pos.
   if (cursor_layer.has_value()) {
+    std::optional<uint64_t> cursor_z_pos;
     if (cursor_plane &&
         cursor_plane->Get()->IsValidForLayer(&cursor_layer.value())) {
+      cursor_z_pos = zpos_stack.Place(cursor_plane->Get()->GetZpos());
+    }
+    if (cursor_z_pos) {
       plan->plan.emplace_back(
           LayerToPlaneJoining{.layer = std::move(cursor_layer.value()),
                               .plane = cursor_plane,
-                              .z_pos = z_pos++});
+                              .z_pos = static_cast<uint32_t>(*cursor_z_pos)});
     } else {
       // Cursor plane can't be used. The cursor layer may need to fallback to
       // device or client composition.

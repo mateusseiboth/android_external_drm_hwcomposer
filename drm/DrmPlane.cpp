@@ -410,6 +410,30 @@ bool DrmPlane::HasNonRgbFormat() const {
                           }) != std::end(formats_);
 }
 
+auto DrmPlane::GetZpos() const -> PlaneZpos {
+  PlaneZpos zpos{.has_zpos = static_cast<bool>(zpos_property_),
+                 .immutable = zpos_property_.IsImmutable(),
+                 .min = 0,
+                 .max = UINT64_MAX,
+                 .plane_id = GetId()};
+  if (!zpos.has_zpos) {
+    return zpos;
+  }
+  if (zpos.immutable) {
+    const uint64_t value = zpos_property_.GetValue().value_or(0);
+    zpos.min = value;
+    zpos.max = value;
+    return zpos;
+  }
+  /* A range not read keeps 0 and no maximum. */
+  std::tie(std::ignore, zpos.min) = zpos_property_.RangeMin();
+  auto [err, max] = zpos_property_.RangeMax();
+  if (err == 0) {
+    zpos.max = max;
+  }
+  return zpos;
+}
+
 /* Convert float to 16.16 fixed point */
 static int To1616FixPt(float in) {
   constexpr int kBitShift = 16;
@@ -427,13 +451,9 @@ auto DrmPlane::AtomicSetState(drmModeAtomicReq &pset, LayerData &layer,
     return -EINVAL;
   }
 
+  /* zpos is absolute, already within the plane's range (#351). */
   if (zpos_property_ && !zpos_property_.IsImmutable()) {
-    uint64_t min_zpos = 0;
-
-    // Ignore ret and use min_zpos as 0 by default
-    std::tie(std::ignore, min_zpos) = zpos_property_.RangeMin();
-
-    if (!zpos_property_.AtomicSet(pset, zpos + min_zpos)) {
+    if (!zpos_property_.AtomicSet(pset, zpos)) {
       return -EINVAL;
     }
   }

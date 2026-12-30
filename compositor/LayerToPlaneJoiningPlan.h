@@ -16,7 +16,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "LayerData.h"
@@ -32,7 +34,8 @@ struct LayerToPlaneJoiningPlan {
   struct LayerToPlaneJoining {
     LayerData layer;
     std::shared_ptr<BindingOwner<DrmPlane>> plane;
-    int z_pos;
+    /* Absolute zpos for the plane (#351). */
+    uint32_t z_pos;
   };
 
   std::vector<LayerToPlaneJoining> plan;

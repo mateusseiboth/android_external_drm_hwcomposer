@@ -4,5 +4,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
-c++ -std=c++20 -Wall -Wextra -Werror -I"$HERE/../.." -o "$OUT/drm_cards_test" "$HERE/drm_cards_test.cpp"
-"$OUT/drm_cards_test"
+for t in drm_cards plane_zpos; do
+  c++ -std=c++20 -Wall -Wextra -Werror -I"$HERE/../.." -o "$OUT/${t}_test" "$HERE/${t}_test.cpp"
+  "$OUT/${t}_test"
+done
