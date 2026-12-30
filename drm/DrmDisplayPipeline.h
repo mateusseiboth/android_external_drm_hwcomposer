@@ -16,7 +16,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace android::drm_hwcomposer {
@@ -29,6 +31,7 @@ class DrmDevice;
 class DrmEncoder;
 class DrmFbImporter;
 class DrmPlane;
+struct LayerData;
 
 struct DrmDisplayPipeline;
 
@@ -93,6 +96,11 @@ struct DrmDisplayPipeline {
       -> std::unique_ptr<DrmDisplayPipeline>;
 
   auto GetUsablePlanes() const -> UsablePlanes;
+  /* Whether |layer| on a screen of |display_size| is within what the driver
+   * accepts on a plane (DrmDevice::PlaneLimits). */
+  auto FitsPlaneLimits(const LayerData &layer,
+                       std::pair<uint32_t, uint32_t> display_size) const
+      -> bool;
   auto UsesOverlayPlanes() const -> bool;
   auto UsesCursorPlane() const -> bool;
 

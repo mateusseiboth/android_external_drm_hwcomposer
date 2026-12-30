@@ -480,6 +480,11 @@ auto HwcDisplay::PresentStagedComposition(
      * next frame whole, right away. A frame that fails without planes does not
      * ask again, so this never loops. */
     if (has_plane_layers) {
+      CompositionPlanner::CompositionTypeMap types;
+      for (const auto &[id, layer] : layers_) {
+        types.emplace(&layer, layer.GetValidatedType());
+      }
+      pipeline_->planner->OnPresentFailed(this, types);
       client_only_next_frame_ = true;
       hwc_->SendRefreshEventToClient(handle_);
     }
@@ -1568,6 +1573,13 @@ bool HwcDisplay::CtmByGpu() const {
 
 bool HwcDisplay::ForcedScalingWithGpu() const {
   return hwc_->GetResMan().ForcedScalingWithGpu();
+}
+
+bool HwcDisplay::IsOutsidePlaneLimits(const HwcLayer *layer) const {
+  if (!pipeline_) {
+    return false;
+  }
+  return !pipeline_->FitsPlaneLimits(layer->GetLayerData(), GetSize());
 }
 
 bool HwcDisplay::IsWritebackSupported() {

@@ -33,6 +33,8 @@ class GenericCompositionPlanner : public CompositionPlanner {
   ~GenericCompositionPlanner() override = default;
   ValidatedComposition ValidateDisplay(
       const ICompositorDisplay* display) override;
+  void OnPresentFailed(const ICompositorDisplay* display,
+                       const CompositionTypeMap& composition_types) override;
 
  private:
   // A layout of layers on planes, as a test commit sees it: which layers go on

@@ -63,7 +63,18 @@ DrmDevice::~DrmDevice() = default;
  * draws it as an overlay: a plane under it is scaled, YUV or has a color
  * pipeline, or the planes leave part of the screen uncovered
  * (dm_crtc_get_cursor_mode()). With overlay planes on the panel (#351) the ROG
- * Flow Z13 (DCN 3.5.1) refused about 60 test commits a second that way. */
+ * Flow Z13 (DCN 3.5.1) refused about 60 test commits a second that way.
+ *
+ * Every plane in use, the overlay cursor included, also takes a display pipe,
+ * and the pipes are one pool for every screen: 4 on DCN 2.1 (Renoir), 3.5 and
+ * 3.5.1. Primary, 2 overlays and an overlay cursor took all 4, so a monitor
+ * plugged in had no pipe to light up with until the panel gave its planes back
+ * on its next frame, and the display core had none left to split a pipe for a
+ * high pixel rate. One plane stays free for that: the panel gets the primary
+ * plane, 1 overlay plane and the cursor plane. That also keeps panels with
+ * Panel Replay or PSR (on by default from DCN 3.1, where the Z13 hung) to one
+ * overlay plane: the display engine cannot tell userspace whether self refresh
+ * is active, so the limit holds for every amdgpu panel. */
 static auto FindPlaneBudget(const std::string &driver)
     -> std::optional<DrmDevice::PlaneBudget> {
   struct DriverPlaneBudget {
@@ -72,11 +83,43 @@ static auto FindPlaneBudget(const std::string &driver)
   };
   static constexpr std::array<DriverPlaneBudget, 1> kBudgets = {{
       {.driver = "amdgpu",
-       .budget = {.max_planes_per_crtc = 4, .cursor_takes_a_plane = true}},
+       .budget = {.max_planes_per_crtc = 4,
+                  .cursor_takes_a_plane = true,
+                  .planes_kept_free = 1}},
   }};
   for (const auto &entry : kBudgets) {
     if (driver == entry.driver) {
       return entry.budget;
+    }
+  }
+  return std::nullopt;
+}
+
+/* amdgpu_dm_plane_helper_check_state() and
+ * amdgpu_dm_plane_fill_dc_scaling_info() refuse with EINVAL a plane whose part
+ * on the screen is narrower than 24 or lower than 12 pixels (MIN_VIEWPORT_SIZE,
+ * doubled in width for pipe split), that lies wholly off the screen, whose
+ * source is under a pixel, or that is shown more than 4 times smaller or 16
+ * times larger than its source (the plane caps of DCN 2.1 and 3.5 for RGB; DCN
+ * 3.5 shrinks video up to 6 times, 4 is the limit both share). Such a layer
+ * goes to the client target instead of failing a test commit every frame
+ * (#351). */
+static auto FindPlaneLimits(const std::string &driver)
+    -> std::optional<DrmDevice::PlaneLimits> {
+  struct DriverPlaneLimits {
+    const char *driver;
+    DrmDevice::PlaneLimits limits;
+  };
+  static constexpr std::array<DriverPlaneLimits, 1> kLimits = {{
+      {.driver = "amdgpu",
+       .limits = {.min_visible_width = 24,
+                  .min_visible_height = 12,
+                  .max_downscale = 4,
+                  .max_upscale = 16}},
+  }};
+  for (const auto &entry : kLimits) {
+    if (driver == entry.driver) {
+      return entry.limits;
     }
   }
   return std::nullopt;
@@ -346,11 +389,14 @@ auto DrmDevice::Init(const char *path) -> int {
   }
 
   plane_budget_ = FindPlaneBudget(GetName());
-  ALOGI_IF(plane_budget_.has_value(), "%s: at most %zu planes on one CRTC%s",
-           path, plane_budget_ ? plane_budget_->max_planes_per_crtc : 0,
+  ALOGI_IF(plane_budget_.has_value(),
+           "%s: at most %zu planes on one CRTC%s, %zu kept free", path,
+           plane_budget_ ? plane_budget_->max_planes_per_crtc : 0,
            plane_budget_ && plane_budget_->cursor_takes_a_plane
                ? ", the cursor plane included"
-               : "");
+               : "",
+           plane_budget_ ? plane_budget_->planes_kept_free : 0);
+  plane_limits_ = FindPlaneLimits(GetName());
 
   cursor_plane_unreliable_ = HasUnreliableCursorPlane(GetName(), *GetFd());
   ALOGI_IF(cursor_plane_unreliable_,

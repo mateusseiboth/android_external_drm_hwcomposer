@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 #include <xf86drmMode.h>
 
+#include "compositor/LayerData.h"
 #include "drm/DrmConnector.h"
 #include "drm/DrmCrtc.h"
 #include "drm/DrmDevice.h"
@@ -49,6 +50,18 @@ class DrmDisplayPipelineTest : public ::testing::Test {
 
   void AddPlane(uint32_t type) {
     fake_device_->AddPlane(std::make_unique<FakeDrmPlane>(*fake_device_, type));
+  }
+
+  FakeDrmDevice &GetDevice() {
+    return *fake_device_;
+  }
+
+  /* A layer showing |src| of its buffer at |dst| on the screen. */
+  static LayerData CreateLayer(FRect src, IRect dst) {
+    LayerData layer{};
+    layer.pi.source_crop.f_rect = src;
+    layer.pi.display_frame.i_rect = dst;
+    return layer;
   }
 
  private:
@@ -247,6 +260,134 @@ TEST_F(DrmDisplayPipelineTest, GetUsablePlanes_SharedPlaneBindingsReleased) {
     EXPECT_EQ(usable_planes.size(), 2);
     EXPECT_NE(cursor_plane, nullptr);
   }
+}
+
+/* amdgpu (#351): 4 planes per CRTC, the cursor plane can take one, and one is
+ * kept free for a screen that turns on: the primary plane and 1 overlay. */
+constexpr DrmDevice::PlaneBudget kAmdgpuBudget = {.max_planes_per_crtc = 4,
+                                                  .cursor_takes_a_plane = true,
+                                                  .planes_kept_free = 1};
+
+TEST_F(DrmDisplayPipelineTest, GetUsablePlanes_BudgetKeepsPlanesFree) {
+  const auto pipeline = CreatePipeline();
+  ASSERT_NE(pipeline, nullptr);
+  GetDevice().SetPlaneBudget(kAmdgpuBudget);
+
+  AddPlane(DRM_PLANE_TYPE_OVERLAY);
+  AddPlane(DRM_PLANE_TYPE_OVERLAY);
+  AddPlane(DRM_PLANE_TYPE_OVERLAY);
+  AddPlane(DRM_PLANE_TYPE_CURSOR);
+
+  const auto [usable_planes, cursor_plane] = pipeline->GetUsablePlanes();
+  ASSERT_EQ(usable_planes.size(), 2);
+  EXPECT_EQ(usable_planes[0]->Get()->GetType(), DRM_PLANE_TYPE_PRIMARY);
+  EXPECT_EQ(usable_planes[1]->Get()->GetType(), DRM_PLANE_TYPE_OVERLAY);
+  EXPECT_NE(cursor_plane, nullptr);
+}
+
+TEST_F(DrmDisplayPipelineTest, GetUsablePlanes_BudgetWithoutCursorPlane) {
+  const auto pipeline = CreatePipeline();
+  ASSERT_NE(pipeline, nullptr);
+  GetDevice().SetPlaneBudget(kAmdgpuBudget);
+
+  AddPlane(DRM_PLANE_TYPE_OVERLAY);
+  AddPlane(DRM_PLANE_TYPE_OVERLAY);
+  AddPlane(DRM_PLANE_TYPE_OVERLAY);
+
+  const auto [usable_planes, cursor_plane] = pipeline->GetUsablePlanes();
+  EXPECT_EQ(usable_planes.size(), 3);
+  EXPECT_EQ(cursor_plane, nullptr);
+}
+
+TEST_F(DrmDisplayPipelineTest, GetUsablePlanes_BudgetNeverDropsPrimaryPlane) {
+  const auto pipeline = CreatePipeline();
+  ASSERT_NE(pipeline, nullptr);
+  GetDevice().SetPlaneBudget({.max_planes_per_crtc = 2,
+                              .cursor_takes_a_plane = true,
+                              .planes_kept_free = 1});
+
+  AddPlane(DRM_PLANE_TYPE_OVERLAY);
+  AddPlane(DRM_PLANE_TYPE_CURSOR);
+
+  const auto [usable_planes, cursor_plane] = pipeline->GetUsablePlanes();
+  ASSERT_EQ(usable_planes.size(), 1);
+  EXPECT_EQ(usable_planes[0]->Get()->GetType(), DRM_PLANE_TYPE_PRIMARY);
+}
+
+/* amdgpu DCN (#351): a visible part of at least 24x12 pixels, scaled between
+ * 1/4 and 16 times. */
+constexpr DrmDevice::PlaneLimits kAmdgpuLimits = {.min_visible_width = 24,
+                                                  .min_visible_height = 12,
+                                                  .max_downscale = 4,
+                                                  .max_upscale = 16};
+constexpr std::pair<uint32_t, uint32_t> kScreen = {1920, 1080};
+
+TEST_F(DrmDisplayPipelineTest, FitsPlaneLimits_WithoutLimitsAlwaysFits) {
+  const auto pipeline = CreatePipeline();
+  ASSERT_NE(pipeline, nullptr);
+
+  EXPECT_TRUE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 4, 4}, {0, 0, 4, 4}), kScreen));
+}
+
+TEST_F(DrmDisplayPipelineTest, FitsPlaneLimits_UnscaledWindowFits) {
+  const auto pipeline = CreatePipeline();
+  ASSERT_NE(pipeline, nullptr);
+  GetDevice().SetPlaneLimits(kAmdgpuLimits);
+
+  EXPECT_TRUE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 800, 600}, {100, 100, 900, 700}), kScreen));
+}
+
+TEST_F(DrmDisplayPipelineTest, FitsPlaneLimits_NarrowLayerDoesNotFit) {
+  const auto pipeline = CreatePipeline();
+  ASSERT_NE(pipeline, nullptr);
+  GetDevice().SetPlaneLimits(kAmdgpuLimits);
+
+  EXPECT_FALSE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 20, 600}, {100, 100, 120, 700}), kScreen));
+  EXPECT_FALSE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 800, 10}, {100, 100, 900, 110}), kScreen));
+}
+
+TEST_F(DrmDisplayPipelineTest, FitsPlaneLimits_MostlyOffscreenDoesNotFit) {
+  const auto pipeline = CreatePipeline();
+  ASSERT_NE(pipeline, nullptr);
+  GetDevice().SetPlaneLimits(kAmdgpuLimits);
+
+  /* 10 pixels of an 800 pixel wide window left on the right edge. */
+  EXPECT_FALSE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 800, 600}, {1910, 100, 2710, 700}), kScreen));
+  /* Entirely below the screen. */
+  EXPECT_FALSE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 800, 600}, {100, 1200, 900, 1800}), kScreen));
+}
+
+TEST_F(DrmDisplayPipelineTest, FitsPlaneLimits_ScaleBeyondLimitsDoesNotFit) {
+  const auto pipeline = CreatePipeline();
+  ASSERT_NE(pipeline, nullptr);
+  GetDevice().SetPlaneLimits(kAmdgpuLimits);
+
+  /* Shrunk 5 times. */
+  EXPECT_FALSE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 1000, 1000}, {0, 0, 200, 200}), kScreen));
+  /* Grown 20 times. */
+  EXPECT_FALSE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 50, 50}, {0, 0, 1000, 1000}), kScreen));
+  /* Shrunk 4 times and grown 16 times are still accepted. */
+  EXPECT_TRUE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 1600, 800}, {0, 0, 400, 200}), kScreen));
+  EXPECT_TRUE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 50, 50}, {0, 0, 800, 800}), kScreen));
+}
+
+TEST_F(DrmDisplayPipelineTest, FitsPlaneLimits_SubPixelSourceDoesNotFit) {
+  const auto pipeline = CreatePipeline();
+  ASSERT_NE(pipeline, nullptr);
+  GetDevice().SetPlaneLimits(kAmdgpuLimits);
+
+  EXPECT_FALSE(pipeline->FitsPlaneLimits(
+      CreateLayer({0, 0, 0.5F, 600}, {0, 0, 100, 600}), kScreen));
 }
 
 }  // namespace android::drm_hwcomposer

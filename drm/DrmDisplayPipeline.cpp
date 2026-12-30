@@ -16,7 +16,10 @@
 
 #include "DrmDisplayPipeline.h"
 
+#include <algorithm>
+
 #include "compositor/CompositionPlanner.h"
+#include "compositor/LayerData.h"
 #include "drm/DrmAtomicCommitSink.h"
 #include "drm/DrmConnector.h"
 #include "drm/DrmCrtc.h"
@@ -177,19 +180,78 @@ auto DrmDisplayPipeline::GetUsablePlanes() const -> UsablePlanes {
   /* Never more planes than the driver blends on one CRTC (#351). The cursor
    * plane is not one of the overlay planes, but where it can take one of the
    * driver's slots (amdgpu's overlay cursor) a slot stays free for it, so a
-   * layout on overlay planes never fails because the pointer is shown. */
+   * layout on overlay planes never fails because the pointer is shown. The
+   * planes the driver wants kept free for other screens stay unused too. The
+   * primary plane is always offered. */
   const auto &budget = device->GetPlaneBudget();
   if (budget) {
-    size_t max_planes = budget->max_planes_per_crtc;
-    if (cursor && budget->cursor_takes_a_plane && max_planes > 1) {
-      --max_planes;
-    }
+    const size_t cursor_slot = cursor && budget->cursor_takes_a_plane ? 1 : 0;
+    const size_t reserved = cursor_slot + budget->planes_kept_free;
+    const size_t max_planes = budget->max_planes_per_crtc > reserved
+                                  ? budget->max_planes_per_crtc - reserved
+                                  : 1;
     if (planes.size() > max_planes) {
       planes.resize(max_planes);
     }
   }
 
   return pair;
+}
+
+/* A layer the driver refuses on any plane (#351): too little of it on the
+ * screen, or scaled beyond what the planes do. Without limits for the driver
+ * every layer fits and the test commit decides. */
+auto DrmDisplayPipeline::FitsPlaneLimits(
+    const LayerData &layer, std::pair<uint32_t, uint32_t> display_size) const
+    -> bool {
+  const auto &limits = device->GetPlaneLimits();
+  if (!limits) {
+    return true;
+  }
+
+  const auto screen_width = static_cast<int32_t>(display_size.first);
+  const auto screen_height = static_cast<int32_t>(display_size.second);
+  const IRect dst = layer.pi.display_frame.i_rect.value_or(
+      IRect{0, 0, screen_width, screen_height});
+  const int32_t visible_width = std::min(dst.right, screen_width) -
+                                std::max(dst.left, 0);
+  const int32_t visible_height = std::min(dst.bottom, screen_height) -
+                                 std::max(dst.top, 0);
+  if (visible_width < limits->min_visible_width ||
+      visible_height < limits->min_visible_height) {
+    return false;
+  }
+
+  /* The driver takes whole pixels of the source (16.16 fixed point, the
+   * fraction dropped). */
+  FRect src{};
+  if (layer.pi.source_crop.f_rect) {
+    src = *layer.pi.source_crop.f_rect;
+  } else if (layer.bi) {
+    src = FRect{0, 0, static_cast<float>(layer.bi->width),
+                static_cast<float>(layer.bi->height)};
+  } else {
+    return true;
+  }
+  const auto src_width = static_cast<int64_t>(src.Width());
+  const auto src_height = static_cast<int64_t>(src.Height());
+  if (src_width < 1 || src_height < 1) {
+    return false;
+  }
+
+  auto fits_scale = [&](int64_t from, int64_t to) {
+    return to * limits->max_downscale >= from &&
+           to <= from * limits->max_upscale;
+  };
+  /* The display core scales the source as it is, DRM's plane check scales it
+   * rotated: a layer turned by 90 degrees must pass both. */
+  const bool fits = fits_scale(src_width, dst.Width()) &&
+                    fits_scale(src_height, dst.Height());
+  if (!layer.pi.transform.rotate90) {
+    return fits;
+  }
+  return fits && fits_scale(src_height, dst.Width()) &&
+         fits_scale(src_width, dst.Height());
 }
 
 /* ro.vendor.hwc.use_overlay_planes=panel (#351): only the PC's own panel, and

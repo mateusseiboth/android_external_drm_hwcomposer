@@ -51,6 +51,9 @@ class ICompositorDisplay {
 
   virtual bool CtmByGpu() const = 0;
   virtual bool ForcedScalingWithGpu() const = 0;
+  // Whether |layer| is outside what the driver accepts on any plane (#351),
+  // so every test commit with it on a plane would fail.
+  virtual bool IsOutsidePlaneLimits(const HwcLayer *layer) const = 0;
 
   // Returns the currently configured display resolution as {width, height}.
   virtual std::pair<uint32_t, uint32_t> GetSize() const = 0;

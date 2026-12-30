@@ -68,6 +68,15 @@ class CompositionPlanner {
   virtual ValidatedComposition ValidateDisplay(
       const ICompositorDisplay* display) = 0;
 
+  // The commit of a composition that ValidateDisplay accepted, with
+  // |composition_types|, failed at present (#351). A planner that remembers
+  // refused layouts counts it as refused, so a layout that passes its test but
+  // not its commit is not shown again every other frame.
+  virtual void OnPresentFailed(
+      const ICompositorDisplay* /*display*/,
+      const CompositionTypeMap& /*composition_types*/) {
+  }
+
   // Returns a ValidatedComposition that assigns all HwcLayers to client
   // composition.
   static ValidatedComposition GetFlattenedComposition(

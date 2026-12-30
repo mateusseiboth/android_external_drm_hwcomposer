@@ -120,11 +120,32 @@ class DrmDevice {
     size_t max_planes_per_crtc;
     /* The cursor plane can take one of them. */
     bool cursor_takes_a_plane;
+    /* Planes left unused on every CRTC: their display pipes come from one
+     * pool for every screen, and a screen that turns on needs one. */
+    size_t planes_kept_free;
   };
 
   /* nullopt: every plane offered for a CRTC can be used at once. */
   auto GetPlaneBudget() const -> const std::optional<PlaneBudget> & {
     return plane_budget_;
+  }
+
+  /* What one layer on a plane must look like for the driver to accept it
+   * (#351). A layer outside these limits fails every test commit, so it goes
+   * to the client target from the start. */
+  struct PlaneLimits {
+    /* The part of the layer on the screen, in pixels. */
+    int32_t min_visible_width;
+    int32_t min_visible_height;
+    /* How many times smaller or larger than its source a layer may be shown,
+     * on each axis. */
+    int32_t max_downscale;
+    int32_t max_upscale;
+  };
+
+  /* nullopt: the driver's test commit is the only check. */
+  auto GetPlaneLimits() const -> const std::optional<PlaneLimits> & {
+    return plane_limits_;
   }
 
   /* The display engine draws the pointer on the cursor plane with artifacts
@@ -160,6 +181,7 @@ class DrmDevice {
   std::pair<uint32_t, uint32_t> max_resolution_;
   std::optional<std::pair<uint64_t, uint64_t>> cap_cursor_size_;
   std::optional<PlaneBudget> plane_budget_;
+  std::optional<PlaneLimits> plane_limits_;
 
   bool HasAddFb2ModifiersSupport_{};
   bool is_legacy_kms_ = false;

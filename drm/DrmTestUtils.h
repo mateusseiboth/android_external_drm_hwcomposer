@@ -112,6 +112,14 @@ class FakeDrmDevice : public DrmDevice {
     planes_.emplace_back(std::move(plane));
   }
 
+  void SetPlaneBudget(PlaneBudget budget) {
+    plane_budget_ = budget;
+  }
+
+  void SetPlaneLimits(PlaneLimits limits) {
+    plane_limits_ = limits;
+  }
+
   void AddPipelineResources() {
     AddEncoder(std::make_unique<FakeDrmEncoder>(/*id=*/next_id_,
                                                 /*crtc_id=*/next_id_));

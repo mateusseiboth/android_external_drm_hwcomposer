@@ -192,6 +192,18 @@ bool GenericCompositionPlanner::TestComposition(
   return accepted;
 }
 
+// Every test of the layout passed, but the commit at present did not: the
+// frame was lost and SurfaceFlinger composes the next one whole. Retested at
+// once, the layout passed again and failed again, a lost frame every other
+// frame. It now waits like a layout refused in a test.
+void GenericCompositionPlanner::OnPresentFailed(
+    const ICompositorDisplay* display,
+    const CompositionTypeMap& composition_types) {
+  const auto layers = display->GetOrderLayersByZPos();
+  backoff_.Record(GetPlaneLayout(display, layers, composition_types),
+                  /*accepted=*/false);
+}
+
 auto GenericCompositionPlanner::ValidateDisplay(
     const ICompositorDisplay* display) -> ValidatedComposition {
   backoff_.NewFrame();
@@ -323,12 +335,19 @@ std::tuple<size_t, size_t> GenericCompositionPlanner::GetClientLayers(
                              use_cursor_plane);
 }
 
+// A layer the driver refuses on every plane goes to the client target from
+// the start (#351): on amdgpu a sliver of a window left on the screen or a
+// layer shrunk more than 4 times failed a test commit every frame. The pointer
+// is left out: it goes on the cursor plane, which the driver checks apart, and
+// a pointer at the edge of the screen keeps its plane.
 bool GenericCompositionPlanner::IsClientLayer(const ICompositorDisplay* display,
                                               const HwcLayer* layer) {
   return !HardwareSupportsLayerType(layer->GetSfType()) ||
          !layer->IsLayerUsableAsDevice() || display->CtmByGpu() ||
          (layer->GetLayerData().pi.RequireScalingOrPhasing() &&
-          display->ForcedScalingWithGpu());
+          display->ForcedScalingWithGpu()) ||
+         (layer->GetSfType() != CompositionType::kCursor &&
+          display->IsOutsidePlaneLimits(layer));
 }
 
 bool GenericCompositionPlanner::HardwareSupportsLayerType(
