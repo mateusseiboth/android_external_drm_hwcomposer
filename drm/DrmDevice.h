@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
 #include <tuple>
 
 #include "drm/DrmUnique.h"
@@ -99,6 +100,12 @@ class DrmDevice {
     return is_render_gpu_;
   }
 
+  /* The GPU in sysfs, such as /sys/devices/pci0000:00/0000:00:02.0. Empty when
+   * sysfs does not say. */
+  auto GetSysfsPath() const -> const std::string & {
+    return sysfs_path_;
+  }
+
   auto CreateBufferForModeset(uint32_t width, uint32_t height)
       -> std::optional<BufferInfo>;
 
@@ -165,6 +172,7 @@ class DrmDevice {
   bool is_legacy_kms_ = false;
   bool is_render_gpu_ = true;
   bool cursor_plane_unreliable_ = false;
+  std::string sysfs_path_;
 
   std::unique_ptr<DrmFbImporter> drm_fb_importer_;
 
