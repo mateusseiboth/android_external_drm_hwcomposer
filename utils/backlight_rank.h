@@ -23,9 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
-#include <fstream>
 #include <string>
-#include <tuple>
 #include <vector>
 
 namespace android {
@@ -65,21 +63,6 @@ inline auto IsGpu(const std::string &owner) -> bool {
          access((owner + "/drm").c_str(), F_OK) == 0;
 }
 
-inline auto ReadType(const std::string &backlight_dir) -> std::string {
-  std::string type;
-  std::ifstream(backlight_dir + "/type") >> type;
-  return type;
-}
-
-/* The order of the kernel's backlight types for a panel: the GPU's own
- * register first, then the vendor's driver, then the firmware's ACPI method. */
-inline auto RankType(const std::string &type) -> int {
-  constexpr std::array<const char *, 3> kTypes = {"raw", "platform",
-                                                  "firmware"};
-  const auto found = std::find(kTypes.begin(), kTypes.end(), type);
-  return static_cast<int>(found - kTypes.begin());
-}
-
 inline auto ListNames(const std::string &class_dir)
     -> std::vector<std::string> {
   std::vector<std::string> names;
@@ -111,9 +94,9 @@ inline auto ByName(const std::vector<std::string> &names, const char *reason)
  * the GPU whose sysfs device is <gpu_device>, best first. A laptop with two
  * GPUs has an acpi_video backlight for each, and the one of the GPU without
  * the panel darkens the panel (#682): the backlights of the panel's GPU come
- * first, then those of no GPU, each raw, then platform, then firmware; those
- * of another GPU are left out. When none is left, or the GPU is unknown,
- * every backlight comes by name, as before.
+ * first, then those of no GPU, each group by name as before; those of
+ * another GPU are left out. When none is left, or the GPU is unknown, every
+ * backlight comes by name, as before.
  */
 inline auto RankBacklights(const std::string &class_dir,
                            const std::string &gpu_device)
@@ -123,30 +106,21 @@ inline auto RankBacklights(const std::string &class_dir,
     return backlight_sysfs::ByName(names,
                                    "the panel's GPU is unknown: by name");
 
-  std::vector<std::tuple<bool, int, RankedBacklight>> kept;
+  std::vector<RankedBacklight> ours;
+  std::vector<RankedBacklight> of_no_gpu;
   for (const auto &name : names) {
-    const auto dir = class_dir + "/" + name;
-    const auto owner = backlight_sysfs::FindOwner(dir);
-    const bool is_ours = backlight_sysfs::IsBelow(owner, gpu_device);
-    if (!is_ours && backlight_sysfs::IsGpu(owner))
-      continue;
-    const auto type = backlight_sysfs::ReadType(dir);
-    const std::string where = is_ours ? "on the panel's GPU" : "of no GPU";
-    kept.emplace_back(!is_ours, backlight_sysfs::RankType(type),
-                      RankedBacklight{name, where + ", type " + type});
+    const auto owner = backlight_sysfs::FindOwner(class_dir + "/" + name);
+    if (backlight_sysfs::IsBelow(owner, gpu_device))
+      ours.push_back({name, "on the panel's GPU"});
+    else if (!backlight_sysfs::IsGpu(owner))
+      of_no_gpu.push_back({name, "of no GPU"});
   }
-  if (kept.empty())
+  if (ours.empty() && of_no_gpu.empty())
     return backlight_sysfs::
         ByName(names, "none on the panel's GPU or of no GPU: by name");
 
-  std::stable_sort(kept.begin(), kept.end(), [](const auto &a, const auto &b) {
-    return std::tie(std::get<0>(a), std::get<1>(a)) <
-           std::tie(std::get<0>(b), std::get<1>(b));
-  });
-  std::vector<RankedBacklight> ranked;
-  for (auto &entry : kept)
-    ranked.push_back(std::move(std::get<2>(entry)));
-  return ranked;
+  ours.insert(ours.end(), of_no_gpu.begin(), of_no_gpu.end());
+  return ours;
 }
 
 }  // namespace android

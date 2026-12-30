@@ -99,7 +99,7 @@ static void TestSingleGpuAcpiVideo() {
          "a single GPU laptop keeps acpi_video0");
 }
 
-static void TestRawBeforeFirmware() {
+static void TestSameGpuKeepsNameOrder() {
   FakeSysfs sys;
   const auto gpu = sys.Gpu("pci0000:00/0000:00:02.0");
   const auto connector = gpu + "/drm/card0/card0-eDP-1";
@@ -108,8 +108,8 @@ static void TestRawBeforeFirmware() {
   sys.Backlight("intel_backlight", "raw", connector, connector);
 
   const auto ranked = android::RankBacklights(sys.class_dir, gpu);
-  Expect(Names(ranked) == (Names_t{"intel_backlight", "acpi_video0"}),
-         "the raw backlight below the connector comes before acpi_video0");
+  Expect(Names(ranked) == (Names_t{"acpi_video0", "intel_backlight"}),
+         "backlights of the same GPU keep the order by name of before");
   Expect(!ranked.empty() && !ranked[0].reason.empty(), "the choice says why");
 }
 
@@ -161,7 +161,7 @@ static void TestOldOrderWithoutAMatch() {
 int main() {
   TestDiscreteOnlyLaptop();
   TestSingleGpuAcpiVideo();
-  TestRawBeforeFirmware();
+  TestSameGpuKeepsNameOrder();
   TestPlatformWhenOnlyAnotherGpuHasOne();
   TestAcpiPhysicalNode();
   TestOldOrderWithoutAMatch();
