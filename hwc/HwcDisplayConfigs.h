@@ -39,6 +39,8 @@ enum class OutputType : uint32_t {
 struct HwcDisplayConfig {
   ConfigId id{};
   uint32_t group_id{};
+  /* The group the seamless test gave it, before any join for VRR (#681). */
+  uint32_t tested_group_id{};
   DrmMode mode{};
   bool disabled{};
   OutputType output_type{};
