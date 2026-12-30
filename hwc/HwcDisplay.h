@@ -370,6 +370,10 @@ class HwcDisplay : public ICompositorDisplay {
   auto GetVrrMode(const HwcDisplayConfig &config) const
       -> std::optional<DrmMode>;
   void SetVrrModeAfterGroups();
+  auto JoinConfigGroupsForVrr() -> bool;
+  auto RouteJoinedChangeWithoutVrr(const HwcDisplayConfig &new_config) const
+      -> ConfigError;
+  auto IsVrrRunning() const -> bool;
 
   void SetColorMatrixToIdentity();
 
@@ -393,6 +397,9 @@ class HwcDisplay : public ICompositorDisplay {
 
   /* The config groups are final, see GetVrrMode() (#661). */
   bool config_groups_ready_{};
+  /* Some configs share a group only because VRR runs, see
+   * JoinConfigGroupsForVrr() (#681). */
+  bool vrr_groups_joined_{};
 
   int64_t staged_mode_change_time_{};
   std::optional<ConfigId> staged_mode_config_id_{};

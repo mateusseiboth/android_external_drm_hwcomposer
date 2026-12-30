@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cinttypes>
 #include <cstdint>
 #include <sstream>
@@ -54,6 +55,7 @@
 #include "utils/backlight_rank.h"
 #include "utils/log.h"
 #include "utils/properties.h"
+#include "utils/vrr_groups.h"
 
 using ColorGamut = ::android::ColorSpace;
 
@@ -270,6 +272,11 @@ auto HwcDisplay::QueueConfig(ConfigId config, int64_t desired_time,
   const HwcDisplayConfig *current_config = GetCurrentConfig();
   if (!current_config || current_config->group_id != new_config->group_id) {
     return ConfigError::kSeamlessNotAllowed;
+  }
+  if (vrr_groups_joined_ &&
+      current_config->tested_group_id != new_config->tested_group_id &&
+      !IsVrrRunning()) {
+    return RouteJoinedChangeWithoutVrr(*new_config);
   }
 
   // Estimate the timestamp of the next vsync after the desired time.
@@ -832,6 +839,7 @@ bool HwcDisplay::Init() {
   /* No VRR until the config groups are known: the seamless tests that make
    * them run with VRR off (#661). */
   config_groups_ready_ = false;
+  vrr_groups_joined_ = false;
   if (SetConfig(configs_.preferred_config_id) !=
       HwcDisplay::ConfigError::kNone) {
     return false;
@@ -846,12 +854,95 @@ bool HwcDisplay::Init() {
     return true;
   }
   const auto *connector = GetPipe().connector->Get();
-  if (connector->IsInternal() && !connector->IsVirtual()) {
+  const bool panel = connector->IsInternal() && !connector->IsVirtual();
+  if (panel) {
     SetConfigGroupsForActiveConfig();
   }
   config_groups_ready_ = true;
+  const auto tested_configs = configs_.hwc_configs;
+  vrr_groups_joined_ = panel && JoinConfigGroupsForVrr();
   SetVrrModeAfterGroups();
+  if (vrr_groups_joined_ && !IsVrrRunning()) {
+    ALOGI("Display %d: VRR did not come on, the config groups stay as tested",
+          static_cast<int>(handle_));
+    configs_.hwc_configs = tested_configs;
+    vrr_groups_joined_ = false;
+  }
   return true;
+}
+
+/*
+ * The seamless test puts two modes in one group only where the driver changes
+ * between them without a modeset. On a ROG Flow Z13 (amdgpu, #681) every other
+ * rate of the 2560x1600 panel ended in a group of its own, the rates amdgpu
+ * adds with freesync_video too, so SurfaceFlinger never left 180 Hz: it only
+ * lowered its render rate, and Chrome kept the GPU composing the whole panel
+ * 180 times a second.
+ *
+ * While VRR runs that test does not apply: within the group of the mode KMS
+ * runs, a rate change sets no mode, it is frame pacing (PlanModeAndVrr). So
+ * where VRR can come on, every rate of a size joins the group of the fastest
+ * mode of that size, and SurfaceFlinger can take the panel to 60 Hz for a
+ * video or when idle. Init() keeps the join only if VRR then came on, and
+ * RouteJoinedChangeWithoutVrr() covers VRR going off later.
+ */
+auto HwcDisplay::JoinConfigGroupsForVrr() -> bool {
+  if (!GetPipe().crtc->Get()->GetVrrEnabledProperty() ||
+      !GetPipe().connector->Get()->IsVrrCapable() ||
+      !Properties::IsVrrAllowed()) {
+    return false;
+  }
+  std::vector<VrrGroupCandidate> candidates;
+  for (auto &[id, config] : configs_.hwc_configs) {
+    config.tested_group_id = config.group_id;
+    const auto &raw = config.mode.GetRawMode();
+    candidates.push_back({
+        .id = id,
+        .group = config.group_id,
+        .width = raw.hdisplay,
+        .height = raw.vdisplay,
+        .kind = static_cast<uint32_t>(config.output_type),
+        .hz = config.mode.GetVRefresh(),
+        .usable = !config.disabled && !config.IsInterlaced(),
+    });
+  }
+  size_t joined = 0;
+  for (const auto &[id, group] : JoinGroupsForVrr(candidates)) {
+    auto &config = configs_.hwc_configs[id];
+    joined += static_cast<size_t>(config.group_id != group);
+    config.group_id = group;
+  }
+  if (joined == 0) {
+    return false;
+  }
+  configs_.SanitizeGroups();
+  ALOGI("Display %d: %zu modes join the group of the fastest mode of their size, "
+        "VRR changes their rate without a mode set",
+        static_cast<int>(handle_), joined);
+  return true;
+}
+
+/*
+ * A rate change within a group joined for VRR (#681) while VRR is off: the
+ * Settings switch turned it off, or the screen is off. It would be a mode set,
+ * which SurfaceFlinger expects only across groups. Back to the fastest mode of
+ * the size, on a lit screen, it is one full mode set (SetConfig, through
+ * kSeamlessNotAllowed), and the panel then runs as it did before the join; any
+ * other change is refused for now and SurfaceFlinger keeps the rate in use.
+ */
+auto HwcDisplay::RouteJoinedChangeWithoutVrr(
+    const HwcDisplayConfig &new_config) const -> ConfigError {
+  const auto vrr_mode = GetVrrMode(new_config);
+  const bool to_fastest = vrr_mode && *vrr_mode == new_config.mode.GetRawMode();
+  if (to_fastest && GetPipe().atomic_commit_sink->IsActive()) {
+    return ConfigError::kSeamlessNotAllowed;
+  }
+  return ConfigError::kSeamlessNotPossible;
+}
+
+auto HwcDisplay::IsVrrRunning() const -> bool {
+  const auto flag = GetPipe().atomic_commit_sink->GetVrrActiveFlag();
+  return flag && flag->load();
 }
 
 /*
@@ -1763,14 +1854,25 @@ void HwcDisplay::SetConfigGroupsForActiveConfig() {
 
   const std::optional<LayerData> modeset_layer_data = GetModesetLayerData(
       active_config);
+  /* One line with the modes the driver refused to change to without a
+   * modeset, and its errno: the reason a rate sits in a group of its own
+   * (#681). */
+  std::string refused;
   for (auto &[_, config] : configs_.hwc_configs) {
     AtomicCommitArgs commit_args = CreateModesetCommit(&config,
                                                        modeset_layer_data);
     commit_args.seamless = true;
     if (pipeline_->atomic_commit_sink->TestAtomicCommit(commit_args)) {
       config.group_id = active_config->group_id;
+      continue;
     }
+    const int test_errno = errno;
+    refused += " " + config.mode.GetName() + " (errno " +
+               std::to_string(test_errno) + ")";
   }
+  ALOGI_IF(!refused.empty(), "Display %d: no seamless change from %s to:%s",
+           static_cast<int>(handle_), active_config->mode.GetName().c_str(),
+           refused.c_str());
 
   configs_.SanitizeGroups();
 }
