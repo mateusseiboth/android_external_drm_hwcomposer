@@ -172,6 +172,9 @@ class DrmAtomicStateManager : public DrmAtomicCommitSink {
                                     AtomicRequest &request);
   bool SetHdrMetadataIfNeeded(const AtomicCommitArgs &args,
                               AtomicRequest &request);
+  auto PlanMaxBpc(const AtomicCommitArgs &args) const
+      -> std::optional<uint64_t>;
+  bool SetMaxBpcIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
   bool SetMinBpcIfNeeded(const AtomicCommitArgs &args, AtomicRequest &request);
   bool SetCompositionIfNeeded(const AtomicCommitArgs &args,
                               AtomicRequest &request);

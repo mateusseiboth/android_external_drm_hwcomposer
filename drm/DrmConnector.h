@@ -128,6 +128,12 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
     return min_bpc_property_;
   }
 
+  /* The value it holds is the one read at init: the driver's own default,
+   * what "Automatic" in Settings > Display puts back (#754). */
+  auto &GetMaxBpcProperty() const {
+    return max_bpc_property_;
+  }
+
   auto &GetHdrOutputMetadataProperty() const {
     return hdr_output_metadata_property_;
   }
@@ -188,6 +194,7 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
   DrmProperty content_type_property_;
   DrmProperty content_protection_property_;
   DrmProperty min_bpc_property_;
+  DrmProperty max_bpc_property_;
   DrmProperty vrr_capable_property_;
   DrmProperty hdr_output_metadata_property_;
   DrmProperty hdcp_content_type_property_;

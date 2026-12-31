@@ -16,6 +16,9 @@
 
 #include "properties.h"
 
+#include <algorithm>
+#include <charconv>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -153,6 +156,53 @@ void Properties::SetVrrCapableSeen() {
   }
   seen = true;
   android::base::SetProperty("vendor.pc.display.vrr_capable", "1");
+#endif
+}
+
+/**
+ * persist.sys.pc.display.max_bpc (#754), the colour depth in Settings >
+ * Display: bits per channel for the connector's "max bpc", 0 or unset for
+ * automatic (the driver's own default).
+ */
+auto Properties::MaxBpc() -> int {
+  char value[PROPERTY_VALUE_MAX];
+  property_get("persist.sys.pc.display.max_bpc", value, "");
+  const std::string_view text(value);
+  int bpc = 0;
+  const auto [end, err] = std::from_chars(text.data(),
+                                          text.data() + text.size(), bpc);
+  if (err != std::errc() || end != text.data() + text.size() || bpc < 0) {
+    return 0;
+  }
+  return bpc;
+}
+
+/**
+ * Tells Settings which depths a connector's "max bpc" accepts, as "MIN-MAX"
+ * in vendor.pc.display.max_bpc_range (#754): Settings > Display shows the
+ * colour depth list only then. Kept until the next boot, and widened when a
+ * later screen accepts more.
+ */
+void Properties::SetMaxBpcRangeSeen(int range_min, int range_max) {
+#ifdef ANDROID
+  static std::mutex mutex;
+  static int seen_min = 0;
+  static int seen_max = 0;
+  const std::lock_guard lock(mutex);
+  const bool first = seen_max == 0;
+  const int new_min = first ? range_min : std::min(seen_min, range_min);
+  const int new_max = first ? range_max : std::max(seen_max, range_max);
+  if (!first && new_min == seen_min && new_max == seen_max) {
+    return;
+  }
+  seen_min = new_min;
+  seen_max = new_max;
+  android::base::SetProperty("vendor.pc.display.max_bpc_range",
+                             std::to_string(seen_min) + "-" +
+                                 std::to_string(seen_max));
+#else
+  (void)range_min;
+  (void)range_max;
 #endif
 }
 

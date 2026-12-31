@@ -721,6 +721,51 @@ bool DrmAtomicStateManager::SetHdrMetadataIfNeeded(const AtomicCommitArgs &args,
   return true;
 }
 
+/* The max bpc this commit sets (#754): Settings > Display's choice within
+ * the property's range, else the value the driver started with. None where
+ * the connector has no "max bpc" or the commit is not a mode set. */
+auto DrmAtomicStateManager::PlanMaxBpc(const AtomicCommitArgs &args) const
+    -> std::optional<uint64_t> {
+  const auto &property = pipe_->connector->Get()->GetMaxBpcProperty();
+  if (!property) {
+    return std::nullopt;
+  }
+
+  auto [min_err, range_min] = property.RangeMin();
+  auto [max_err, range_max] = property.RangeMax();
+  if (min_err != 0 || max_err != 0) {
+    return std::nullopt;
+  }
+  Properties::SetMaxBpcRangeSeen(static_cast<int>(range_min),
+                                 static_cast<int>(range_max));
+
+  /* i915 and amdgpu refuse a changed max bpc without ALLOW_MODESET, so a
+   * change in Settings takes effect at the next mode set (restart, screen
+   * reconnect or resolution change), never on a normal frame. */
+  const bool modeset = !args.seamless && (args.display_mode.has_value() ||
+                                          args.power_mode.has_value());
+  if (!modeset) {
+    return std::nullopt;
+  }
+
+  const int wanted = Properties::MaxBpc();
+  if (wanted <= 0) {
+    return property.GetValue();
+  }
+  return std::clamp(static_cast<uint64_t>(wanted), range_min, range_max);
+}
+
+bool DrmAtomicStateManager::SetMaxBpcIfNeeded(const AtomicCommitArgs &args,
+                                              AtomicRequest &request) {
+  const auto max_bpc = PlanMaxBpc(args);
+  if (!max_bpc) {
+    return true;
+  }
+  auto *connector = pipe_->connector->Get();
+  return connector->GetMaxBpcProperty().AtomicSet(*request.property_set,
+                                                  *max_bpc);
+}
+
 bool DrmAtomicStateManager::SetMinBpcIfNeeded(const AtomicCommitArgs &args,
                                               AtomicRequest &request) {
   auto *connector = pipe_->connector->Get();
@@ -745,6 +790,10 @@ bool DrmAtomicStateManager::SetMinBpcIfNeeded(const AtomicCommitArgs &args,
   int32_t min_bpc_val = std::max(args.min_bpc.value(),
                                  static_cast<int32_t>(range_min));
   min_bpc_val = std::min(min_bpc_val, static_cast<int32_t>(range_max));
+  /* A min above the max set in the same commit makes it fail (#754). */
+  if (const auto max_bpc = PlanMaxBpc(args)) {
+    min_bpc_val = std::min(min_bpc_val, static_cast<int32_t>(*max_bpc));
+  }
   return connector->GetMinBpcProperty().AtomicSet(*request.property_set,
                                                   min_bpc_val);
 }
@@ -906,6 +955,10 @@ DrmAtomicStateManager::GetAtomicModeReqForArgs(AtomicCommitArgs &args) {
 
   if (!SetMinBpcIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set min BPC");
+    return nullptr;
+  }
+  if (!SetMaxBpcIfNeeded(args, *atomic_request)) {
+    ALOGE("Failed to set max BPC");
     return nullptr;
   }
   if (!SetCompositionIfNeeded(args, *atomic_request)) {

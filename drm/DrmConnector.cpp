@@ -173,6 +173,7 @@ auto DrmConnector::Init()-> bool {
                                &hdcp_content_type_property_);
 
   GetOptionalConnectorProperty("min bpc", &min_bpc_property_);
+  GetOptionalConnectorProperty("max bpc", &max_bpc_property_);
   GetOptionalConnectorProperty("vrr_capable", &vrr_capable_property_);
 
   if (GetOptionalConnectorProperty("panel orientation", &panel_orientation_)) {
