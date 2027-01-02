@@ -90,6 +90,44 @@ static void TestDiscreteOnlyLaptop() {
          "a panel on the iGPU takes acpi_video0");
 }
 
+// With the kernel fix of #682 nouveau registers nv_backlight below the eDP
+// connector. acpi_video1 of the same GPU has an empty _BCM there.
+static void TestDiscreteOnlyLaptopWithNvBacklight() {
+  FakeSysfs sys;
+  const auto amd = sys.Gpu("pci0000:00/0000:00:08.1/0000:06:00.0");
+  const auto nvidia = sys.Gpu("pci0000:00/0000:00:01.1/0000:01:00.0");
+  const auto connector = nvidia + "/drm/card0/card0-eDP-2";
+  MakeDirs(connector);
+  sys.Backlight("acpi_video0", "firmware", amd, amd);
+  sys.Backlight("acpi_video1", "firmware", nvidia, nvidia);
+  sys.Backlight("nv_backlight", "raw", connector, connector);
+
+  const auto ranked = android::RankBacklights(sys.class_dir, nvidia);
+  Expect(Names(ranked) == (Names_t{"nv_backlight", "acpi_video1"}),
+         "#682: with two GPUs the raw nv_backlight comes before acpi_video1");
+  Expect(!ranked.empty() && ranked[0].reason.find("raw") != std::string::npos,
+         "the reason names the type");
+  Expect(Names(android::RankBacklights(sys.class_dir, amd)) == Names_t{"acpi_video0"},
+         "a panel on the iGPU still takes acpi_video0");
+}
+
+static void TestTypeOrderWithTwoGpus() {
+  FakeSysfs sys;
+  const auto igpu = sys.Gpu("pci0000:00/0000:00:02.0");
+  const auto dgpu = sys.Gpu("pci0000:00/0000:00:01.0/0000:01:00.0");
+  const auto connector = dgpu + "/drm/card0/card0-eDP-1";
+  MakeDirs(connector);
+  sys.Backlight("acpi_video0", "firmware", igpu, igpu);
+  sys.Backlight("a_firmware", "firmware", dgpu, dgpu);
+  sys.Backlight("b_platform", "platform", dgpu, dgpu);
+  sys.Backlight("c_raw", "raw", connector, connector);
+  sys.Backlight("d_untyped", "", dgpu, dgpu);
+
+  Expect(Names(android::RankBacklights(sys.class_dir, dgpu)) ==
+             (Names_t{"c_raw", "b_platform", "a_firmware", "d_untyped"}),
+         "with two GPUs: raw, then platform, then firmware, then an unknown type");
+}
+
 static void TestSingleGpuAcpiVideo() {
   FakeSysfs sys;
   const auto gpu = sys.Gpu("pci0000:00/0000:00:08.1/0000:06:00.0");
@@ -109,7 +147,7 @@ static void TestSameGpuKeepsNameOrder() {
 
   const auto ranked = android::RankBacklights(sys.class_dir, gpu);
   Expect(Names(ranked) == (Names_t{"acpi_video0", "intel_backlight"}),
-         "backlights of the same GPU keep the order by name of before");
+         "a single GPU keeps the order by name of before");
   Expect(!ranked.empty() && !ranked[0].reason.empty(), "the choice says why");
 }
 
@@ -160,6 +198,8 @@ static void TestOldOrderWithoutAMatch() {
 
 int main() {
   TestDiscreteOnlyLaptop();
+  TestDiscreteOnlyLaptopWithNvBacklight();
+  TestTypeOrderWithTwoGpus();
   TestSingleGpuAcpiVideo();
   TestSameGpuKeepsNameOrder();
   TestPlatformWhenOnlyAnotherGpuHasOne();

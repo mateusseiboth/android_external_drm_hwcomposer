@@ -23,7 +23,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace android {
@@ -63,6 +65,41 @@ inline auto IsGpu(const std::string &owner) -> bool {
          access((owner + "/drm").c_str(), F_OK) == 0;
 }
 
+inline auto ReadType(const std::string &backlight_dir) -> std::string {
+  std::string type;
+  std::ifstream(backlight_dir + "/type") >> type;
+  return type;
+}
+
+/* The order of the kernel's backlight types for a panel: the GPU's own
+ * register first, then the vendor's driver, then the firmware's ACPI method.
+ * An unknown type comes last. */
+inline auto RankType(const std::string &type) -> int {
+  constexpr std::array<const char *, 3> kTypes = {"raw", "platform",
+                                                  "firmware"};
+  const auto found = std::find(kTypes.begin(), kTypes.end(), type);
+  return static_cast<int>(found - kTypes.begin());
+}
+
+/* Stable: backlights of the same type keep their order by name. */
+inline void SortByType(const std::string &class_dir,
+                       std::vector<RankedBacklight> &backlights) {
+  std::vector<std::pair<int, RankedBacklight>> typed;
+  for (const auto &backlight : backlights) {
+    const auto type = ReadType(class_dir + "/" + backlight.name);
+    typed.emplace_back(RankType(type),
+                       RankedBacklight{backlight.name,
+                                       backlight.reason + ", type " + type});
+  }
+  std::stable_sort(typed.begin(), typed.end(),
+                   [](const auto &a, const auto &b) {
+                     return a.first < b.first;
+                   });
+  backlights.clear();
+  for (auto &entry : typed)
+    backlights.push_back(std::move(entry.second));
+}
+
 inline auto ListNames(const std::string &class_dir)
     -> std::vector<std::string> {
   std::vector<std::string> names;
@@ -97,6 +134,12 @@ inline auto ByName(const std::vector<std::string> &names, const char *reason)
  * first, then those of no GPU, each group by name as before; those of
  * another GPU are left out. When none is left, or the GPU is unknown, every
  * backlight comes by name, as before.
+ *
+ * On such a laptop the panel GPU's own backlights go raw, then platform, then
+ * firmware: in discrete-GPU-only mode the _BCM of the discrete GPU's
+ * acpi_video can be empty while nouveau's raw nv_backlight reaches the panel
+ * (#682). With a single GPU the order by name stays, so a laptop with
+ * intel_backlight and acpi_video0 keeps acpi_video0.
  */
 inline auto RankBacklights(const std::string &class_dir,
                            const std::string &gpu_device)
@@ -108,17 +151,22 @@ inline auto RankBacklights(const std::string &class_dir,
 
   std::vector<RankedBacklight> ours;
   std::vector<RankedBacklight> of_no_gpu;
+  bool another_gpu_has_one = false;
   for (const auto &name : names) {
     const auto owner = backlight_sysfs::FindOwner(class_dir + "/" + name);
     if (backlight_sysfs::IsBelow(owner, gpu_device))
       ours.push_back({name, "on the panel's GPU"});
     else if (!backlight_sysfs::IsGpu(owner))
       of_no_gpu.push_back({name, "of no GPU"});
+    else
+      another_gpu_has_one = true;
   }
   if (ours.empty() && of_no_gpu.empty())
     return backlight_sysfs::
         ByName(names, "none on the panel's GPU or of no GPU: by name");
 
+  if (another_gpu_has_one)
+    backlight_sysfs::SortByType(class_dir, ours);
   ours.insert(ours.end(), of_no_gpu.begin(), of_no_gpu.end());
   return ours;
 }
